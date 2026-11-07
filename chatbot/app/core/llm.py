@@ -14,6 +14,7 @@ github.com/jasonacox/TinyLLM
 
 # Imports
 import asyncio
+import re
 import time
 from typing import Optional, Any
 import openai
@@ -34,6 +35,10 @@ class LLMConnectionError(LLMError):
 
 class LLMTimeoutError(LLMError):
     """Exception for timeout-related errors"""
+    pass
+
+class LLMRateLimitError(LLMError):
+    """The LLM provider returned HTTP 429; the user has already been notified"""
     pass
 
 # Test OpenAI API
@@ -206,6 +211,35 @@ async def remove_images(sid, sio):
     client[sid]["image_data"] = ""
     await sio.emit('update', {'update': '[The request failed, so the image was removed from this chat]', 'voice': 'user'}, room=sid)
 
+def rate_limit_message(error) -> str:
+    """Friendly chat message for an HTTP 429 from the LLM provider (Azure, OpenAI, LiteLLM...).
+    Uses the Retry-After header, or the "retry after N seconds" text in the error, when present."""
+    wait = None
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    try:
+        wait = int(float(headers.get("retry-after")))
+    except (TypeError, ValueError):
+        # Try HTTP-date format (e.g. "Retry-After: Wed, 01 Jan 2026 00:00:00 GMT")
+        try:
+            import email.utils
+            import datetime
+            dt = email.utils.parsedate_to_datetime(headers.get("retry-after", ""))
+            wait = max(0, int((dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
+        except Exception:
+            match = re.search(r"retry after (\d+) second", str(error), re.IGNORECASE)
+            if match:
+                wait = int(match.group(1))
+    if wait is None:
+        return "[LLM rate limit reached - please wait a moment and try again]"
+    if wait < 120:
+        when = f"{wait} seconds"
+    elif wait < 7200:
+        when = f"{round(wait / 60)} minutes"
+    else:
+        when = f"{wait / 3600:.1f} hours"
+    return f"[LLM rate limit reached - please try again in about {when}]"
+
 # Function - Send user prompt to LLM for streaming response
 async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None) -> Any:
     """Send user prompt to LLM for streaming response with improved error handling"""
@@ -267,6 +301,13 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 if client[sid]["context"] and client[sid]["context"][-1].get("role") == "user":
                     client[sid]["context"].pop()
 
+            if isinstance(e, openai.RateLimitError):
+                # The openai client already retried with backoff; tell the user when to come back
+                log(f"Rate limited by LLM provider: {error_msg}")
+                stats["errors"] += 1
+                drop_pending_prompt()
+                await sio.emit('update', {'update': rate_limit_message(e), 'voice': 'user'}, room=sid)
+                raise LLMRateLimitError(error_msg) from e
             if "does not exist" in error_msg:
                 drop_pending_prompt()
                 await sio.emit('update', {'update': '[Model Unavailable... Retrying]', 'voice': 'user'}, room=sid)
