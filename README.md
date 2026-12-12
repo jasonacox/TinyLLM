@@ -86,6 +86,8 @@ docker exec -it ollama ollama run mistral
 
 If you use the TinyLLM Chatbot (see below) with Ollama, make sure you specify the model via: `LLM_MODEL="llama3"` This will cause Ollama to download and run this model. It may take a while to start on first run unless you run one of the `ollama run` or `curl` commands above.
 
+When choosing a local model for a GPU, [estimate VRAM by model, quantization, and context length](https://nocthost.com/tools/llm-memory-calculator).
+
 ### Keeping models resident (no reloads)
 
 If the first token of a reply takes 30 seconds, the model was probably **loaded**, not slow. Ollama unloads
