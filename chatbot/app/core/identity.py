@@ -17,6 +17,15 @@ Environment:
     TRUSTED_PROXIES         Comma separated IPs / CIDRs allowed to assert an
                             identity (default 127.0.0.1,::1).
 
+Note for uvicorn: when the proxy runs on the same host and sends
+X-Forwarded-For, uvicorn's own proxy-header handling (on by default for
+127.0.0.1) replaces the connecting address with the end user's address before
+the chatbot sees it. The header then looks like it came from an untrusted
+address and everyone stays "anonymous". Start uvicorn with --no-proxy-headers
+(or leave the proxy out of FORWARDED_ALLOW_IPS) so the proxy's own address is
+what gets checked. Never set FORWARDED_ALLOW_IPS=* here: it would let any
+client choose the address it appears to come from.
+
 This file is intentionally self-contained (stdlib only, reads its own
 environment) so that features which need to know the user can share it.
 """
@@ -57,8 +66,10 @@ def _clean(value) -> str:
 
 def trusted_peer(peer) -> bool:
     """True when the connecting address is one of TRUSTED_PROXIES. Unparseable input is never trusted."""
+    if not isinstance(peer, str):
+        return False
     try:
-        addr = ipaddress.ip_address((peer or "").strip())
+        addr = ipaddress.ip_address(peer.strip())
     except ValueError:
         return False
     if addr.version == 6 and addr.ipv4_mapped:
@@ -95,9 +106,11 @@ def from_request(request) -> Identity:
 
 
 def from_environ(environ) -> Identity:
-    """Identity for a python-socketio connect environ (WSGI-style HTTP_* keys, optional asgi.scope)."""
+    """Identity for a python-socketio connect environ (WSGI-style HTTP_* keys plus asgi.scope).
+    The peer comes only from asgi.scope: engineio fills REMOTE_ADDR with a constant 127.0.0.1,
+    which would make every caller look like a trusted proxy."""
     scope = environ.get("asgi.scope") or {}
     client = scope.get("client") or ()
-    peer = client[0] if client else environ.get("REMOTE_ADDR")
+    peer = client[0] if client else None
     headers = {k[5:].replace("_", "-"): v for k, v in environ.items() if k.startswith("HTTP_")}
     return identify(headers, peer)
