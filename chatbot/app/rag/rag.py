@@ -58,7 +58,7 @@ async def get_stock(company, model=MYMODEL):
     symbol = ''.join(e for e in symbol if e.isalnum())
     # Now get the stock price
     url = "https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=%s&apikey=%s" % (symbol.upper(), ALPHA_KEY)
-    debug(f"Fetching stock price for {company} from {url}")
+    debug(f"Fetching stock price for {company} (symbol {symbol.upper()}) from Alpha Vantage")  # URL has the API key
     r = requests.get(url, timeout=10)
     if r.status_code == 200:
         try:
