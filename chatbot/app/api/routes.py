@@ -57,6 +57,7 @@ from app.core.llm import (client, get_models, get_models_detail, warm_model_back
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
 from app.image import create_image_generator
 from app.document import generate_document_from_response, get_document_generator
+from app.core import auth
 
 # Ensure pillow_heif is properly registered with PIL
 pillow_heif.register_heif_opener()
@@ -72,6 +73,7 @@ limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(auth.AuthMiddleware)    # sign-in and roles; a no-op unless AUTH_REQUIRED=true
 
 # Maximum file size (10MB)
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -518,6 +520,9 @@ async def is_repeating_exact(text: str, session_id=None) -> bool:
 @sio.on('connect')
 async def handle_connect(session_id, env): # pylint: disable=unused-argument
     debug(f"Client connected: {session_id}")
+    who = auth.connect_identity(env)        # None = refused, only possible when AUTH_REQUIRED=true
+    if who is None:
+        return False
 
     # Convert each character to its hex representation
     def string_to_hex(input_string):
@@ -689,6 +694,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             "internet": WEB_SEARCH,
             "intent": INTENT_ROUTER,
             "repeat_detect": True,
+            "user": who.user,           # "anonymous" unless an authenticating proxy identified the caller
             "document_request": {
                 "type": None,           # pdf, word, excel, powerpoint
                 "original_prompt": "",  # original user request
