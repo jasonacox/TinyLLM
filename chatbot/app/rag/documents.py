@@ -525,9 +525,11 @@ class Documents:
             raise WeaviateConnectionError("Unable to connect to Weaviate")
         return document
 
-    def get_documents(self, collection, uuid=None, query=None, filename=None, num_results=10):
+    def get_documents(self, collection, uuid=None, query=None, filename=None, num_results=10, *, filters=None):
         """
         Return a document by ID, query or filename
+
+        filters: optional Weaviate filter applied inside the vector query (see app/rag/acl.py)
         """
         dd = []
         x = self.retry
@@ -543,7 +545,8 @@ class Documents:
                     qdocs = self.client.collections.get(collection)
                     r = qdocs.query.near_text(
                         query=query,
-                        limit=num_results
+                        limit=num_results,
+                        **({"filters": filters} if filters is not None else {})
                     )
                     for i in r.objects:
                         p = i.properties
@@ -614,7 +617,8 @@ class Documents:
             raise WeaviateConnectionError("Unable to connect to Weaviate")
         return r
 
-    def add_document(self, collection, title, doc_type, filename, chunk=None, content=None, chunk_size=MAX_CHUNK_SIZE):
+    def add_document(self, collection, title, doc_type, filename, chunk=None, content=None, chunk_size=MAX_CHUNK_SIZE,
+                     *, allowed_groups=None):
         """
         Add a document into weaviate
 
@@ -625,6 +629,7 @@ class Documents:
             filename: Document filename
             chunk: Document chunk - Part of the document
             content: Document content - Full text of the document
+            allowed_groups: Optional list of groups allowed to retrieve it (see app/rag/acl.py)
         """
         log(f"Adding document: {filename} - {title} - {doc_type} - {chunk} - {content} - {chunk_size}")
         log(f"Collection: {collection} - Doc size: {len(content)}")
@@ -665,6 +670,9 @@ class Documents:
                 "content": content,
                 "creation_time": time.time()
             })
+        if allowed_groups:
+            for d in dd:
+                d["allowed_groups"] = list(allowed_groups)
         x = self.retry
         if not self.client:
             self.connect()
@@ -710,56 +718,56 @@ class Documents:
             raise WeaviateConnectionError("Unable to connect to Weaviate")
         return r
 
-    def add_file(self, collection, title, filename, tmp_file=None, chunk_size=None):
+    def add_file(self, collection, title, filename, tmp_file=None, chunk_size=None, *, allowed_groups=None):
         """
         Detect and convert document into weaviate
         """
         # is filename a URL?
         if filename.startswith("http"):
             # TODO: Break into chunks
-            return self.add_url(collection, title, filename, chunk_size)
+            return self.add_url(collection, title, filename, chunk_size, allowed_groups=allowed_groups)
         else:
             # Detect what type of file (case insensitive)
             if filename.lower().endswith('.pdf'):
                 # PDF document
-                return self.add_pdf(collection, title, filename, tmp_file, chunk_size)
+                return self.add_pdf(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.docx'):
                 # DOCX document
-                return self.add_docx(collection, title, filename, tmp_file, chunk_size)
+                return self.add_docx(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.txt'):
                 # TXT document
-                return self.add_txt(collection, title, filename, tmp_file, chunk_size)
+                return self.add_txt(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.html'):
                 # HTML document
-                return self.add_html(collection, title, filename, tmp_file, chunk_size)
+                return self.add_html(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.json'):
                 # JSON document
-                return self.add_json(collection, title, filename, tmp_file, chunk_size)
+                return self.add_json(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.csv'):
                 # CSV document
-                return self.add_csv(collection, title, filename, tmp_file, chunk_size)
+                return self.add_csv(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.xml'):
                 # XML document
-                return self.add_xml(collection, title, filename, tmp_file, chunk_size)
+                return self.add_xml(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             elif filename.lower().endswith('.xlsx') or filename.lower().endswith('.xls'):
                 # XLSX document
-                return self.add_xlsx(collection, title, filename, tmp_file, chunk_size)
+                return self.add_xlsx(collection, title, filename, tmp_file, chunk_size, allowed_groups=allowed_groups)
             else:
                 # Unsupported document
                 return False
 
-    def add_url(self, collection, title, url, chunk_size=None):
+    def add_url(self, collection, title, url, chunk_size=None, *, allowed_groups=None):
         """
         Import URL document 
         """
         content = extract_from_url(url, title)
         if content:
             for i in range(len(content["page"])):
-                self.add_document(collection, content["title"][i], "URL", url, content=content["page"][i], chunk_size=chunk_size)
+                self.add_document(collection, content["title"][i], "URL", url, content=content["page"][i], chunk_size=chunk_size, allowed_groups=allowed_groups)
             return True
         return False
 
-    def add_pdf(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_pdf(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a PDF document from a local file
         """
@@ -772,30 +780,30 @@ class Documents:
         for page in reader.pages:
             pdf2text = page.extract_text() + "\n"
             section = title + " - Page " + str(page.page_number+1)
-            r = self.add_document(collection, section, "PDF", filename, content=pdf2text, chunk_size=chunk_size)
+            r = self.add_document(collection, section, "PDF", filename, content=pdf2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_docx(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_docx(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a DOCX document
         """
         # Convert DOCX file to text document
         docx2text = pypandoc.convert_file(tmp_file, 'plain', format='docx')
         # TODO: Break into pages
-        r = self.add_document(collection, title, "DOCX", filename, content=docx2text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "DOCX", filename, content=docx2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_txt(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_txt(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a TXT document
         """
         # Read text from TXT file
         with open(tmp_file, 'r') as f:
             txt2text = f.read()
-        r = self.add_document(collection, title, "TXT", filename, content=txt2text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "TXT", filename, content=txt2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_html(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_html(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a HTML document
         """
@@ -806,40 +814,40 @@ class Documents:
         title = soup.title.string
         paragraphs = soup.find_all(['p', 'code', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'ol'])
         website_text = f"Document Title: {title}\nDocument Content:\n" + '\n\n'.join([p.get_text() for p in paragraphs])
-        r = self.add_document(collection, title, "HTML", filename, content=website_text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "HTML", filename, content=website_text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_json(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_json(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a JSON document
         """
         # Read text from JSON file
         with open(tmp_file, 'r') as f:
             json2text = f.read()
-        r = self.add_document(collection, title, "JSON", filename, content=json2text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "JSON", filename, content=json2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_csv(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_csv(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a CSV document
         """
         # Read text from CSV file
         with open(tmp_file, 'r') as f:
             csv2text = f.read()
-        r = self.add_document(collection, title, "CSV", filename, content=csv2text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "CSV", filename, content=csv2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_xml(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_xml(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a XML document
         """
         # Read text from XML file
         with open(tmp_file, 'r') as f:
             xml2text = f.read()
-        r = self.add_document(collection, title, "XML", filename, content=xml2text, chunk_size=chunk_size)
+        r = self.add_document(collection, title, "XML", filename, content=xml2text, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
-    def add_xlsx(self, collection, title, filename, tmp_file, chunk_size=None):
+    def add_xlsx(self, collection, title, filename, tmp_file, chunk_size=None, *, allowed_groups=None):
         """
         Add a XLSX document - Spreadsheet
         """
@@ -850,7 +858,7 @@ class Documents:
             # Convert the DataFrame to JSON
             json_output = df.to_json(orient='records', indent=4)
             title_sheet = title + " - " + sheet_name
-            r = self.add_document(collection, title_sheet, "XLSX", filename, content=json_output, chunk_size=chunk_size)
+            r = self.add_document(collection, title_sheet, "XLSX", filename, content=json_output, chunk_size=chunk_size, allowed_groups=allowed_groups)
         return r
 
 # End of document class

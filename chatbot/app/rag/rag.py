@@ -25,6 +25,7 @@ from app.core.config import (log, debug, MYMODEL, MAXTOKENS, SEARXNG, RESULTS,
                         WEAVIATE_GRPC_PORT, WEAVIATE_AUTH_KEY, UPLOAD_FOLDER,
                         ALPHA_KEY)
 from app.rag.documents import Documents
+from app.rag import acl
 from app.core.llm import ask_llm
 
 # Function - Get weather for location
@@ -187,11 +188,15 @@ if SEARXNG != "":
         log("SEARXNG support disabled.")
 
 # Find document closely related to query
-def query_index(query, library, num_results=RESULTS):
+def query_index(query, library, num_results=RESULTS, caller=None):
     references = "References:"
     content = ""
+    # Permissions (RAG_ACL): {} when off, a pre-filter for this caller, or None = nothing visible
+    acl_args = acl.query_kwargs(rag_documents, library, caller)
+    if acl_args is None:
+        return None, None
     try:
-        results = rag_documents.get_documents(library, query=query, num_results=num_results)
+        results = rag_documents.get_documents(library, query=query, num_results=num_results, **acl_args)
     except Exception as erro:
         log(f"Error querying Weaviate: {str(erro)}")
         return None, None

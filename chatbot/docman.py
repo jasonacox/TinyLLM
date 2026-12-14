@@ -30,6 +30,7 @@ TinyLLM: github.com/jasonacox/TinyLLM
 """
 
 # Import Libraries
+import asyncio
 import json
 import os
 import time
@@ -56,6 +57,7 @@ from contextlib import asynccontextmanager
 from pypdf import PdfReader
 
 from app.rag.documents import Documents
+from app.rag import acl
 
 # TinyLLM Doc Manager Version
 from app.core.config import VERSION
@@ -267,6 +269,7 @@ async def upload_file(request: Request, user: dict = Depends(get_current_user if
                                                      "title": title,
                                                      "chunk_size": MAX_CHUNK_SIZE,
                                                      "collection": collection,
+                                                     "rag_acl": acl.enabled(),
                                                      "version": VERSION})
 
 @app.post("/embed")
@@ -286,7 +289,16 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
         chunk_size = 0
     collection = request.cookies.get('collection', collection)
     collection = validate_collection(collection)
-    documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+    # Permissions (RAG_ACL): optional comma separated groups allowed to retrieve this document
+    allowed_groups = None
+    if acl.enabled():
+        try:
+            allowed_groups = await asyncio.to_thread(acl.ingest_groups, documents, collection,
+                                                     form.get('allowed_groups'))
+        except ValueError as er:
+            raise HTTPException(status_code=400, detail=str(er)) from er
+    documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size,
+                       allowed_groups=allowed_groups)
     # Delete the temporary file
     if tmp_filename and os.path.exists(tmp_filename):
         os.remove(tmp_filename)
