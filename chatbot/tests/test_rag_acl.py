@@ -363,7 +363,7 @@ def chat(store, monkeypatch):
     monkeypatch.setattr(identity, "IDENTITY_GROUPS_HEADER", "X-Forwarded-Groups")
     monkeypatch.setattr(identity, "TRUSTED_PROXIES", "127.0.0.1")
     def env(user, groups, peer="127.0.0.1"):
-        return {"REMOTE_ADDR": peer, "HTTP_X_FORWARDED_USER": user, "HTTP_X_FORWARDED_GROUPS": groups}
+        return {"asgi.scope": {"client": (peer, 40000)}, "HTTP_X_FORWARDED_USER": user, "HTTP_X_FORWARDED_GROUPS": groups}
     async def session(sid, environ, *commands):
         await routes.handle_connect(sid, environ)
         try:
