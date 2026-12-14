@@ -696,6 +696,9 @@
                 });
         }
 
+        // Admin token - only asked for if the server requires one, kept in memory only
+        let adminToken = null;
+
         // Function to save the settings to the server
         function saveSettings() {
             // Combine name and value into a JSON payload
@@ -708,7 +711,16 @@
                 }
             }
             console.log('Settings payload:', payload);
-            // Post the payload to the /saveprompts API endpoint
+            postSettings(payload);
+            // Close the dialogue
+            closeDialogue();
+        }
+
+        // Post the payload to the /saveprompts API endpoint
+        function postSettings(payload) {
+            if (adminToken) {
+                payload.token = adminToken;
+            }
             fetch('/saveprompts', {
                 method: 'POST',
                 headers: {
@@ -719,15 +731,20 @@
                 .then(response => {
                     if (response.ok) {
                         console.log('Settings saved successfully');
+                    } else if (response.status === 401) {
+                        // Server requires the admin token (TOKEN) - ask and retry
+                        adminToken = prompt('Admin token required to save settings:');
+                        if (adminToken) {
+                            postSettings(payload);
+                        }
                     } else {
                         console.error('Failed to save settings');
+                        response.json().then(body => alert('Settings not saved: ' + body.detail)).catch(() => {});
                     }
                 })
                 .catch(error => {
                     console.error('An error occurred while saving settings:', error);
                 });
-            // Close the dialogue
-            closeDialogue();
         }
     </script>
     <!-- END: pop-up-dialogue -->
