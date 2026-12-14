@@ -174,7 +174,7 @@ def client_address(environ) -> str:
     """The client address for a socket.io environ. X-Forwarded-For is read only when the peer is a
     trusted proxy, from the right, stopping at the first hop that is not itself a trusted proxy."""
     client = (environ.get("asgi.scope") or {}).get("client") or ()
-    peer = str((client[0] if client else environ.get("REMOTE_ADDR")) or "")
+    peer = str((client[0] if client else "") or "")      # never REMOTE_ADDR: engineio sets it to a constant 127.0.0.1
     if identity.trusted_peer(peer):
         for hop in reversed(str(environ.get("HTTP_X_FORWARDED_FOR", "")).split(",")[-MAX_HOPS:]):
             if not identity.trusted_peer(hop):
