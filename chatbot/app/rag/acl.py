@@ -95,6 +95,8 @@ def parse_groups(value) -> list:
         if len(value) > MAX_INPUT:
             raise ValueError("allowed_groups: too long")
         value = value.split(",")
+    elif not isinstance(value, (list, tuple)):
+        raise ValueError("allowed_groups: names must be text")
     groups = []
     for item in value:
         if not isinstance(item, str):
@@ -159,7 +161,9 @@ def query_kwargs(documents, collection, who):
     """
     Extra keyword arguments for Documents.get_documents():
         {}                  no restriction (feature off, or a collection with
-                            no ACL property under RAG_ACL_DEFAULT=public)
+                            no ACL property under RAG_ACL_DEFAULT=public; the
+                            caller must call again after the query and discard
+                            the results unless the answer is still {})
         {"filters": ...}    restrict the vector query to what the caller may see
         None                nothing in this collection is visible - do not query
     Fails closed: any error while inspecting the collection returns None.

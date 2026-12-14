@@ -200,6 +200,9 @@ def query_index(query, library, num_results=RESULTS, caller=None):
     except Exception as erro:
         log(f"Error querying Weaviate: {str(erro)}")
         return None, None
+    if acl.enabled() and not acl_args and acl.query_kwargs(rag_documents, library, caller) != {}:
+        # The library gained its first restricted document while it was searched unfiltered: discard
+        return None, None
     previous_title = ""
     previous_file = ""
     previous_content = ""

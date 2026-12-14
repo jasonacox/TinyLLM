@@ -271,7 +271,7 @@ Optional and off by default. With `RAG_ACL=true` (set it on the chatbot **and** 
 * The caller is the user and groups asserted by your authenticating reverse proxy (`IDENTITY_HEADER`, `IDENTITY_GROUPS_HEADER`, `TRUSTED_PROXIES`). Without an identity, a caller only sees `public` documents.
 * In the Document Manager the upload form gains an "Allowed Groups" field: comma separated `group`, `user:name` or `public` (letters, digits and `. _ @ + -`, up to 64 characters each, at most 32 entries). Matching is exact and case-sensitive.
 * Documents with no allowed groups: with `RAG_ACL_DEFAULT=private` (the default) nobody retrieves them; with `public`, new documents are stored as `public` and a library that has never had a restricted document is searched as before.
-* Existing libraries keep working. The `allowed_groups` property is added to a library the first time a document with groups is ingested into it. From then on, older chunks in that library that have no groups are hidden (under either default) until you re-ingest them with groups.
+* Existing libraries need no migration step, but see the previous point for what is returned from them. The `allowed_groups` property is added to a library the first time a document with groups is ingested into it. From then on, older chunks in that library that have no groups are hidden (under either default) until you re-ingest them with groups.
 * There is no admin bypass, and the Document Manager itself still shows every document to anyone who can sign in to it.
 
 ### Image Generation

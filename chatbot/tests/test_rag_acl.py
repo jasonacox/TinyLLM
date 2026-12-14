@@ -194,7 +194,7 @@ def test_add_document_stores_groups_on_every_chunk(store):
 @pytest.mark.parametrize("bad", [
     "eng;drop", "a b", "user:", "user:a:b", "user:user:x", ":eng", "*", "eng\nhr", "eng\x00", "équipe", "eng/../hr",
     '"public"', "-eng", "g" * 65, "user:" + "g" * 65, ",".join(f"g{i}" for i in range(acl.MAX_GROUPS + 1)),
-    "g," * 3000, ["eng", 7], [["eng"]], ["ok", "{$ne:1}"]])
+    "g," * 3000, ["eng", 7], [["eng"]], ["ok", "{$ne:1}"], 7, b"eng", {"eng": 1}, object()])
 def test_hostile_group_names_rejected_at_ingest(store, bad):
     with pytest.raises(ValueError) as err:
         acl.ingest_groups(rag_mod.rag_documents, "Old", bad)
@@ -238,6 +238,17 @@ def test_hidden_missing_and_empty_libraries_look_the_same(store):
     assert "salaries" not in str(hidden)
     assert acl.visible_libraries(rag_mod.rag_documents, ["Lib", "Hr", "Old", "Nope"], bob) == ["Lib"]
     assert acl.visible_libraries(rag_mod.rag_documents, ["Lib", "Hr", "Old"], who("dan", "hr")) == ["Lib", "Hr"]
+
+
+def test_public_default_discards_an_unfiltered_search_that_raced_the_first_restricted_ingest(store, monkeypatch):
+    monkeypatch.setattr(acl, "RAG_ACL_DEFAULT", "public")
+    old = store.cols["Old"]; search = old.query.near_text
+    def racing_search(**kwargs):                      # docman restricts the library after our schema read
+        acl.ingest_groups(rag_mod.rag_documents, "Old", "hr"); old.add("new-hr", ["hr"])
+        return search(**kwargs)
+    old.query.near_text = racing_search
+    assert rag_mod.query_index("memo", "Old", 5, who("bob", "eng")) == (None, None)   # held "secret of new-hr"
+    assert old.calls == [("near_text", {"query": "memo", "limit": 5})]
 
 
 # ── performance ─────────────────────────────────────────────────────────────
@@ -399,6 +410,98 @@ def test_routes_inert_when_off(chat, store, monkeypatch):
     prompt = chat.run("s3", chat.env("bob", "eng"), "/rag list", "/rag Lib 10 what is the plan")
     assert chat.emitted[0] == "[Available Libraries: Lib, Old, Hr]" and not acl._callers
     assert "secret of hr-plan" in prompt and store.cols["Lib"].calls == [("near_text", {"query": "what is the plan", "limit": 10})]
+
+
+# ── real Weaviate (opt-in) ──────────────────────────────────────────────────
+# WEAVIATE_EMBEDDED_TEST=1 downloads (once, to the user cache dir) and runs Embedded Weaviate on free loopback ports
+# (macOS / Linux). A few lines of HTTP server stand in for the text2vec-transformers inference container, so the
+# app's own create / add_document / near_text and this feature's add_property and filter run against a real server.
+@pytest.fixture
+def real(monkeypatch, tmp_path):
+    if os.environ.get("WEAVIATE_EMBEDDED_TEST") != "1":
+        pytest.skip("set WEAVIATE_EMBEDDED_TEST=1 to run against Embedded Weaviate")
+    import hashlib, json, re, socket, threading, weaviate
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from weaviate.embedded import EmbeddedOptions
+    vectorized = []
+    class Inference(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def reply(self, code, body=b""):
+            self.send_response(code); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self): self.reply(204) if "ready" in self.path else self.reply(200, b"{}")
+        def do_POST(self):
+            text = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["text"]; vectorized.append(text)
+            vec = [0.0] * 32                                                        # bag of words: shared words rank first
+            for word in re.findall(r"[a-z0-9]+", text.lower()):
+                vec[int(hashlib.md5(word.encode()).hexdigest(), 16) % 32] += 1.0
+            self.reply(200, json.dumps({"text": text, "vector": vec, "dim": 32}).encode())
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0)); return sock.getsockname()[1]
+    inference = ThreadingHTTPServer(("127.0.0.1", 0), Inference)
+    threading.Thread(target=inference.serve_forever, daemon=True).start()
+    port, grpc = free_port(), free_port()
+    server = weaviate.WeaviateClient(embedded_options=EmbeddedOptions(
+        persistence_data_path=str(tmp_path / "data"), port=port, grpc_port=grpc, additional_env_vars={
+            "ENABLE_MODULES": "text2vec-transformers", "DISABLE_TELEMETRY": "true", "LOG_LEVEL": "error",
+            "TRANSFORMERS_INFERENCE_API": f"http://127.0.0.1:{inference.server_address[1]}"}))
+    server.connect()
+    docs = documents_mod.Documents(host="127.0.0.1", port=port, grpc_port=grpc, filepath=str(tmp_path))
+    monkeypatch.setattr(acl, "RAG_ACL", True); monkeypatch.setattr(acl, "RAG_ACL_DEFAULT", "private")
+    monkeypatch.setattr(acl, "_has_property", {}); monkeypatch.setattr(rag_mod, "rag_documents", docs)
+    try:
+        docs.connect()
+        yield SimpleNamespace(docs=docs, vectorized=vectorized)
+    finally:
+        docs.close(); server.close(); inference.shutdown()
+
+
+def test_real_weaviate_filter_schema_and_pre_feature_documents(real, monkeypatch):
+    docs = real.docs
+    def see(caller, n=20, query="pumps"):
+        found = docs.get_documents("Acl", query=query, num_results=n, **acl.query_kwargs(docs, "Acl", caller))
+        return sorted(x["title"] for x in found)
+    docs.create("Acl"); docs.add_document("Acl", "Legacy", "TXT", "legacy.txt", content="legacy text about pumps")
+    # a library from before the feature: private denies without querying, public searches it unfiltered
+    assert acl.query_kwargs(docs, "Acl", who("alice", "eng")) is None
+    assert rag_mod.query_index("pumps", "Acl", 5, who("alice", "eng")) == (None, None)
+    monkeypatch.setattr(acl, "RAG_ACL_DEFAULT", "public")
+    assert acl.query_kwargs(docs, "Acl", None) == {} and see(None) == ["Legacy"]
+    # add_property on a collection that holds objects; config.get() reports what the safety check compares
+    for title, groups in [("EngTeam", "eng-team"), ("Team", "team"), ("EngCap", "Eng"), ("Eng", "eng"), ("Alice", "user:alice"),
+                          ("Pub", "public"), ("Mail", "a@b.example")]:
+        docs.add_document("Acl", title, "TXT", title + ".txt", content=title + " text about pumps",
+                          allowed_groups=acl.ingest_groups(docs, "Acl", groups))
+    prop = [p for p in docs.client.collections.get("Acl").config.get().properties if p.name == "allowed_groups"][0]
+    assert prop.data_type == DataType.TEXT_ARRAY and prop.tokenization == Tokenization.FIELD
+    assert prop.vectorizer_config.skip and not any("eng-team" in t or "user:alice" in t for t in real.vectorized)
+    # exact and case-sensitive; a chunk with no value is hidden under either default
+    for default in ("private", "public"):
+        monkeypatch.setattr(acl, "RAG_ACL_DEFAULT", default); acl._has_property.clear()
+        assert see(None) == ["Pub"] and see(who("bob", "team")) == ["Pub", "Team"]
+        assert see(who("carol", "eng-team")) == ["EngTeam", "Pub"] and see(who("dan", "eng")) == ["Eng", "Pub"]
+        assert see(who("erin", "Eng")) == ["EngCap", "Pub"] and see(who("frank", "ENG-TEAM", "Team", "e", "eng-")) == ["Pub"]
+        assert see(who("alice")) == ["Alice", "Pub"] and see(who("Alice", "alice", "user")) == ["Pub"]
+        assert see(who("gail", "a@b.example")) == ["Mail", "Pub"] and see(who("gail", "b.example", "a", "a@b")) == ["Pub"]
+        assert "Legacy" not in see(who("root", "eng-team", "team", "Eng", "eng", "a@b.example"), 50)
+    # the filter is part of the search: the best match is hidden from carol, she still gets one result
+    question = "Team text about pumps"
+    assert [x["title"] for x in docs.get_documents("Acl", query=question, num_results=1)] == ["Team"]
+    assert see(who("carol", "eng-team"), 1, question)[0] in ("EngTeam", "Pub")
+    assert acl.visible_libraries(docs, ["Acl", "Nosuch"], None) == ["Acl"]
+    # a property auto-created by Weaviate is word-tokenized ("team" matches "eng-team"): every query is denied
+    docs.create("Auto"); docs.add_document("Auto", "AutoEng", "TXT", "a.txt", content="pumps", allowed_groups=["eng-team"])
+    loose = docs.client.collections.get("Auto").query.fetch_objects(limit=5, filters=acl.query_filter(who("bob", "team")))
+    assert [o.properties["title"] for o in loose.objects] == ["AutoEng"]            # what the check protects against
+    assert acl.query_kwargs(docs, "Auto", who("bob", "team")) is None
+    assert acl.visible_libraries(docs, ["Auto"], who("bob", "eng-team")) == []
+    with pytest.raises(RuntimeError):
+        acl.ingest_groups(docs, "Auto", "eng")
+    # a collection deleted and re-created inside the 60 s cache: the filter names a missing property, Weaviate refuses
+    docs.delete("Acl"); docs.create("Acl"); docs.add_document("Acl", "Fresh", "TXT", "f.txt", content="pumps")
+    assert rag_mod.query_index("pumps", "Acl", 5, who("dan", "eng")) == (None, None)
+    assert acl.visible_libraries(docs, ["Acl"], who("dan", "eng")) == []
 
 
 # ── frame ───────────────────────────────────────────────────────────────────
