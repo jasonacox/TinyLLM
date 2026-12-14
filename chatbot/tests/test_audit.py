@@ -23,7 +23,7 @@ def on(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "AUDIT_LOG", str(path)); monkeypatch.setattr(audit, "CONTENT", False)
     monkeypatch.setattr(audit, "_failed", False); monkeypatch.setattr(audit, "_queue", queue.Queue(audit.QUEUE_MAX))
     yield path
-    audit.close(); audit._sessions.clear(); audit._caller.set(None)
+    audit.close(); audit._sessions.clear(); audit._gone.clear(); audit._caller.set(None)
 
 
 @pytest.fixture
@@ -110,14 +110,29 @@ def test_any_value_is_accepted_and_strings_are_bounded(on, value):
     assert len(raw) < 1000 and len(str(e["file"])) <= audit.MAX_FIELD
 
 
-def test_connect_remembers_the_user_and_disconnect_forgets(on, proxy):
+def test_connect_remembers_the_user_and_a_late_event_after_disconnect_keeps_it(on, proxy, monkeypatch):
+    monkeypatch.setattr(audit, "GONE_MAX", 3); monkeypatch.setattr(audit, "_gone", type(audit._gone)())
     audit.connect("sid1", env(user="alice", fwd="6.6.6.6, 198.51.100.7")); audit.event("prompt", "sid1", text="x")
-    audit.disconnect("sid1"); audit.event("prompt", "sid1", text="x")
+    audit.disconnect("sid1"); audit.event("tool", "sid1", tool="url")           # a fetch that finished after the tab closed
     events, _ = read(on)
-    assert [e["event"] for e in events] == ["connect", "prompt", "disconnect", "prompt"]
-    assert [e["user"] for e in events] == ["alice", "alice", "alice", "anonymous"]
-    assert events[0]["addr"] == "127.0.0.1" and events[0]["forwarded_for"] == "198.51.100.7"   # only the hop our proxy added
+    assert [e["event"] for e in events] == ["connect", "prompt", "disconnect", "tool"]
+    assert [e["user"] for e in events] == ["alice"] * 4 and {e["addr"] for e in events} == {"127.0.0.1"}
+    assert events[0]["forwarded_for"] == "198.51.100.7"                         # only the hop our proxy added
     assert "sid1" not in audit._sessions
+    for i in range(10):                                                         # the memory of closed sessions is bounded
+        audit.connect(f"later{i}", env(user="bob")); audit.disconnect(f"later{i}")
+    audit.disconnect("never-connected"); audit.disconnect(["unhashable"])
+    audit.event("tool", "sid1", tool="url")
+    assert list(audit._gone) == ["later7", "later8", "later9"] and not audit._sessions
+    assert read(on)[0][-1]["user"] == "anonymous"                               # forgotten, never somebody else
+
+
+def test_numbers_cannot_grow_the_line_or_break_the_json(on):
+    audit.event("tool", "s", tool="rag", results=10 ** 4000, nan=float("nan"), inf=float("-inf"), tokens=212, tps=3.5, edit=True)
+    (e,), raw = read(on)
+    json.loads(raw, parse_constant=lambda name: pytest.fail(f"{name} is not JSON"))
+    assert len(raw) < 1000 and len(e["results"]) == audit.MAX_FIELD and (e["nan"], e["inf"]) == ("nan", "-inf")
+    assert (e["tokens"], e["tps"], e["edit"]) == (212, 3.5, True)
 
 
 def test_socket_events_use_the_session_owner_and_http_events_the_http_caller(on):
@@ -159,6 +174,23 @@ def test_control_characters_in_the_identity_header_never_become_a_user(on, proxy
     assert e["user"] == "anonymous"
 
 
+def test_socket_without_a_peer_address_is_anonymous_not_engineios_constant_remote_addr(on, proxy):
+    e = {"REMOTE_ADDR": "127.0.0.1", "asgi.scope": {"client": None}, "HTTP_X_FORWARDED_USER": "admin", "HTTP_X_FORWARDED_FOR": "10.0.0.1"}
+    audit.connect("uds", e); audit.connect("bare", {"REMOTE_ADDR": "127.0.0.1", "HTTP_X_FORWARDED_USER": "admin"})   # e.g. uvicorn --uds
+    events, _ = read(on)
+    assert [(x["user"], x["addr"], "forwarded_for" in x) for x in events] == [("anonymous", "", False)] * 2
+    assert identity.from_environ(e).user == "anonymous"                         # the same answer as the shared helper
+
+
+def test_repeated_identity_header_gives_the_user_the_identity_helper_gives(on, proxy):
+    from starlette.requests import Request
+    scope = {"type": "http", "client": ("127.0.0.1", 1), "headers": [
+        (b"x-forwarded-user", b"alice"), (b"X-Forwarded-User", b"mallory"), (b"x-forwarded-for", b"6.6.6.6"), (b"x-forwarded-for", b"1.1.1.1, 198.51.100.7")]}
+    who = audit._from_scope(scope)
+    assert who == {"user": identity.from_request(Request(scope)).user, "addr": "127.0.0.1", "forwarded_for": "198.51.100.7"}
+    assert who["user"] == "alice"
+
+
 def test_spoofed_identity_from_untrusted_peer_is_logged_as_anonymous(on, proxy):
     audit.connect("s", env(user="admin", peer="203.0.113.9", fwd="10.0.0.1"))
     (e,), _ = read(on)
@@ -171,7 +203,10 @@ def test_spoofed_identity_from_untrusted_peer_is_logged_as_anonymous(on, proxy):
     ('{"token": "tok-99887766"}', "tok-99887766"), ("password = hunter2!", "hunter2"),
     (f"my key is {SECRET} ok", SECRET), ("bearer abcdefgh12345678", "abcdefgh12345678"),
     ("see https://u:hunter2@h.example/p/a?sig=deadbeef&x=1#t", "hunter2"), ("see https://h.example/p/a?sig=deadbeef&x=1", "deadbeef"),
-    ("the deployment key is Asimov-3-Laws-custom", "Asimov-3-Laws-custom")])
+    ("the deployment key is Asimov-3-Laws-custom", "Asimov-3-Laws-custom"),
+    ("Authorization: token ghp_abcdefghijklmnop1234", "ghp_"), ("client_secret=Zq8hunter2value", "Zq8hunter2value"),
+    ("OPENAI_API_KEY=abcd1234efgh", "abcd1234efgh"), ("AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG"),
+    ("refresh_token=r3fr3shvalue99&x=1", "r3fr3shvalue99"), ('{"db_password": "two words"}', "words")])
 def test_secrets_are_redacted_from_logged_text(on, monkeypatch, text, gone):
     monkeypatch.setattr(audit, "CONTENT", True); monkeypatch.setattr(audit, "_OWN_SECRETS", ["Asimov-3-Laws-custom"])
     assert gone not in audit.scrub(text)
@@ -183,6 +218,13 @@ def test_secrets_are_redacted_from_logged_text(on, monkeypatch, text, gone):
 def test_redaction_keeps_ordinary_text_and_url_paths():
     text = "The secret garden: a token gesture. Read https://example.com/docs/page then reply."
     assert audit.scrub(text) == text
+
+
+def test_redaction_time_is_linear_in_hostile_text():
+    start = time.perf_counter()
+    for text in ("token" * 20_000, "a_" * 50_000, "a-" * 50_000, "secret " * 15_000, "=:" * 50_000):
+        audit.scrub(text)
+    assert time.perf_counter() - start < 1.0                                    # 100,000 characters each; quadratic would take minutes
 
 
 def test_a_secret_cut_by_the_length_bound_is_still_redacted(on, monkeypatch):
@@ -457,9 +499,13 @@ def test_real_app_started_without_audit_log_creates_nothing(tmp_path):
     _routes()
     run_env = {k: v for k, v in os.environ.items() if not k.startswith("AUDIT_")}
     run_env["PROMPT_FILE"] = str(tmp_path / "prompts.json")
-    script = SCRIPT + "import threading; from app.core import audit\nprint(len(routes.app.user_middleware), audit._listener, audit._queue.qsize())"
+    # Measure only what audit itself would add (its middleware, its writer thread = _listener, its caller context, its
+    # queue and session table): other opt-in features may legitimately add middleware or threads of their own.
+    script = SCRIPT + ("from app.core import audit\n"
+                       "print(sum(m.cls is audit._Middleware for m in routes.app.user_middleware), audit._listener, audit._caller.get(),"
+                       " audit._queue.qsize(), len(audit._sessions))")
     out = subprocess.run([sys.executable, "-c", script], cwd=CHATBOT, capture_output=True, text=True, timeout=60, env=run_env)
-    assert out.stdout.split() == ["200", "404", "200", "1", "None", "0"], out.stderr[-2000:]   # 1 = the existing rate limiter
+    assert out.stdout.split() == ["200", "404", "200", "0", "None", "None", "0", "0"], out.stderr[-2000:]
     assert [p.name for p in tmp_path.iterdir() if "audit" in p.name] == []
 
 

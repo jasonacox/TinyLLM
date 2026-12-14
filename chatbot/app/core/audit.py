@@ -27,6 +27,7 @@ Environment:
 # pylint: disable=global-statement
 
 import atexit
+import collections
 import contextvars
 import hashlib
 import json
@@ -50,13 +51,16 @@ RETENTION_DAYS = max(0, int(os.environ.get("AUDIT_RETENTION_DAYS", "90")))
 
 MAX_FIELD = 256                  # bound for every string that is not prompt/response text
 QUEUE_MAX = 20000                # events waiting for the writer; beyond this they are dropped
+GONE_MAX = 1024                  # disconnected sessions remembered, so an event that finishes late keeps its user
 SECRET_ENV = ("OPENAI_API_KEY", "LITELLM_KEY", "TOKEN", "ALPHA_KEY", "WEAVIATE_AUTH_KEY", "OPENAI_IMAGE_API_KEY")
 
 # Things that must never reach the file even if they show up inside logged text:
 # this deployment's own secrets, credential-shaped strings, and URL userinfo/query/fragment.
 _OWN_SECRETS = [v for v in (os.environ.get(k, "") for k in SECRET_ENV) if len(v) >= 8]
 _CREDENTIAL = re.compile(
-    r"(?i)\b(?:authorization|api[_-]?key|access[_-]?token|token|password|passwd|secret)\b[\"']?\s*[:=]\s*(?:bearer\s+|basic\s+)?\S+"
+    # a name containing one of these words (client_secret, OPENAI_API_KEY, X-Api-Key), then : or =, then its value
+    r"(?i)(?<![\w-])(?=[\w-]*(?:authorization|api[_-]?key|token|password|passwd|secret))[\w-]+[\"']?\s*[:=]\s*"
+    r"(?:(?:bearer|basic|token)\s+)?(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|\bbearer\s+[\w.~+/=-]{8,}"
     r"|\bsk-[\w-]{16,}")
 _URL = re.compile(r"(?i)\b(https?://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#]\S*)?")
@@ -68,6 +72,7 @@ _listener = None
 _failed = False
 _clients = {}                    # the chatbot's session table (for the model); set by install()
 _sessions = {}                   # socket.io session id -> caller, captured at connect (used by socket events)
+_gone = collections.OrderedDict()   # the same for the last GONE_MAX disconnected sessions
 _caller = contextvars.ContextVar("audit_caller", default=None)   # caller of the current HTTP request (used by routes)
 
 
@@ -138,7 +143,7 @@ def scrub(text):
 
 def _value(value, limit=MAX_FIELD):
     """A field value safe to log: numbers as they are, anything else a bounded, scrubbed string."""
-    if isinstance(value, (bool, int, float)):
+    if isinstance(value, (bool, int, float)) and abs(value) < 2 ** 53:    # not NaN/Infinity (invalid JSON) or a 4000-digit int
         return value
     return scrub(str(value)[:limit + 512])[:limit]     # the slack keeps a secret cut by the bound recognisable
 
@@ -152,17 +157,22 @@ def _host(url):
         return ""
 
 
-def _who(headers, peer):
-    """Caller for a set of (lower-case) headers and a peer address."""
-    who = {"user": identity.identify(headers, peer).user, "addr": peer or ""}
-    if identity.trusted_peer(peer) and headers.get("x-forwarded-for"):
-        who["forwarded_for"] = headers["x-forwarded-for"].split(",")[-1].strip()    # the hop our proxy saw
+def _who(user, peer, forwarded):
+    """Caller record for a user name (as app.core.identity sees it), a peer address and an X-Forwarded-For value."""
+    who = {"user": user, "addr": peer or ""}
+    if identity.trusted_peer(peer) and forwarded:
+        who["forwarded_for"] = forwarded.split(",")[-1].strip()    # the hop our proxy saw
     return who
 
 
 def _from_scope(scope):
-    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or ()}
-    return _who(headers, (scope.get("client") or ("",))[0])
+    headers, forwarded, peer = {}, [], (scope.get("client") or ("",))[0]
+    for key, value in scope.get("headers") or ():
+        key, value = key.decode("latin-1").lower(), value.decode("latin-1")
+        headers.setdefault(key, value)          # a repeated header: the first one, as identity.from_request reads it
+        if key == "x-forwarded-for":
+            forwarded.append(value)
+    return _who(identity.identify(headers, peer).user, peer, ",".join(forwarded))
 
 
 class _Middleware:
@@ -195,7 +205,8 @@ def event(name, session_id=None, **fields):
     if not AUDIT_LOG:
         return
     try:
-        who = (_caller.get() if session_id is None else _sessions.get(session_id)) or {"user": identity.ANONYMOUS, "addr": ""}
+        who = _caller.get() if session_id is None else _sessions.get(session_id) or _gone.get(session_id)
+        who = who or {"user": identity.ANONYMOUS, "addr": ""}
         record = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": name, **who,
                   "session": session_id, "model": (_clients.get(session_id) or {}).get("model")}
         text, url, error = fields.pop("text", None), fields.pop("url", None), fields.pop("error", None)
@@ -225,9 +236,9 @@ def connect(session_id, environ):
     if not AUDIT_LOG:
         return
     try:
-        peer = ((environ.get("asgi.scope") or {}).get("client") or (environ.get("REMOTE_ADDR"),))[0]
-        headers = {k[5:].replace("_", "-").lower(): v for k, v in environ.items() if k.startswith("HTTP_")}
-        _sessions[session_id] = _who(headers, peer)
+        # The peer is asgi.scope's only: engineio's REMOTE_ADDR is a constant 127.0.0.1, which would be a trusted proxy.
+        peer = ((environ.get("asgi.scope") or {}).get("client") or (None,))[0]
+        _sessions[session_id] = _who(identity.from_environ(environ).user, peer, environ.get("HTTP_X_FORWARDED_FOR"))
     except Exception as err:
         _fail(err)
     event("connect", session_id)
@@ -237,4 +248,9 @@ def disconnect(session_id):
     """A socket.io client went away."""
     if AUDIT_LOG:
         event("disconnect", session_id)
-        _sessions.pop(session_id, None)
+        try:
+            _gone[session_id] = _sessions.pop(session_id)      # a tool call still running reports after this
+            while len(_gone) > GONE_MAX:
+                _gone.popitem(last=False)
+        except (KeyError, TypeError):
+            pass
