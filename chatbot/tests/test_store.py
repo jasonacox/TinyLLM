@@ -40,7 +40,7 @@ def turns(n, tag="m"):
 
 
 def environ(user=None, peer="127.0.0.1", **extra):
-    env = {"REMOTE_ADDR": peer, "HTTP_HOST": "chat.test"}
+    env = {"asgi.scope": {"client": (peer, 40000)}, "HTTP_HOST": "chat.test"}
     if user is not None:
         env["HTTP_X_FORWARDED_USER"] = user
     return dict(env, **extra)
