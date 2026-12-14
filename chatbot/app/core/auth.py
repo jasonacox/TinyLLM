@@ -47,7 +47,9 @@ AUTH_ADMIN_GROUPS = _names("AUTH_ADMIN_GROUPS")
 AUTH_ALLOWED_GROUPS = _names("AUTH_ALLOWED_GROUPS")
 
 # Served without sign-in. Everything else sits behind the proxy's login anyway.
-PUBLIC_PATHS = frozenset({"/favicon.ico"})
+# /healthz and /readyz are liveness / readiness probes (added by a separate change): an orchestrator
+# calls them directly, not through the sign-in proxy, and they return no user data.
+PUBLIC_PATHS = frozenset({"/favicon.ico", "/healthz", "/readyz"})
 # Operations that change the chatbot for every user: saving / resetting the
 # shared prompts (and LLM temperature / max tokens) and broadcasting an alert.
 ADMIN_PATHS = frozenset({"/saveprompts", "/resetprompts", "/alert"})

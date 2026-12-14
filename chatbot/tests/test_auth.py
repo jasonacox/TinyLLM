@@ -129,6 +129,10 @@ def test_check_decision_table(on, monkeypatch):
     alice, root = Who("alice", ("staff",), True), Who("root", (), True)
     assert auth.check(Who(), "/")[0] == 401
     assert auth.check(Who(), "/favicon.ico")[0] == 200
+    for probe in ("/healthz", "/readyz"):                            # orchestrator probes bypass the proxy
+        assert auth.check(Who(), probe)[0] == 200
+    for near in ("/healthz/", "/healthz/x", "/metrics", "/readyz?x=1", "/HEALTHZ"):
+        assert auth.check(Who(), near)[0] == 401                     # nothing near them is opened by accident
     assert auth.check(alice, "/")[0] == 200
     assert [auth.check(alice, p)[0] for p in sorted(auth.ADMIN_PATHS)] == [403, 403, 403]
     assert [auth.check(root, p)[0] for p in sorted(auth.ADMIN_PATHS)] == [200, 200, 200]
