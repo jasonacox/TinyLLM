@@ -46,7 +46,8 @@ def read(path):
 
 def env(user=None, peer="127.0.0.1", fwd=None):
     """A python-socketio connect environ as engineio builds it."""
-    e = {"REMOTE_ADDR": "127.0.0.1", "asgi.scope": {"client": (peer, 40000)}}
+    headers = [(b"x-forwarded-user", user.encode())] if user else []
+    e = {"REMOTE_ADDR": "127.0.0.1", "asgi.scope": {"client": (peer, 40000), "headers": headers}}
     if user: e["HTTP_X_FORWARDED_USER"] = user
     if fwd: e["HTTP_X_FORWARDED_FOR"] = fwd
     return e
@@ -188,7 +189,7 @@ def test_repeated_identity_header_gives_the_user_the_identity_helper_gives(on, p
         (b"x-forwarded-user", b"alice"), (b"X-Forwarded-User", b"mallory"), (b"x-forwarded-for", b"6.6.6.6"), (b"x-forwarded-for", b"1.1.1.1, 198.51.100.7")]}
     who = audit._from_scope(scope)
     assert who == {"user": identity.from_request(Request(scope)).user, "addr": "127.0.0.1", "forwarded_for": "198.51.100.7"}
-    assert who["user"] == "alice"
+    assert who["user"] == "anonymous"        # the header twice: identity believes neither copy, so neither does the log
 
 
 def test_spoofed_identity_from_untrusted_peer_is_logged_as_anonymous(on, proxy):

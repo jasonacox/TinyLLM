@@ -166,13 +166,9 @@ def _who(user, peer, forwarded):
 
 
 def _from_scope(scope):
-    headers, forwarded, peer = {}, [], (scope.get("client") or ("",))[0]
-    for key, value in scope.get("headers") or ():
-        key, value = key.decode("latin-1").lower(), value.decode("latin-1")
-        headers.setdefault(key, value)          # a repeated header: the first one, as identity.from_request reads it
-        if key == "x-forwarded-for":
-            forwarded.append(value)
-    return _who(identity.identify(headers, peer).user, peer, ",".join(forwarded))
+    peer = (scope.get("client") or ("",))[0]
+    forwarded = [value.decode("latin-1") for key, value in scope.get("headers") or () if key.lower() == b"x-forwarded-for"]
+    return _who(identity.from_scope(scope).user, peer, ",".join(forwarded))     # the user exactly as identity sees it
 
 
 class _Middleware:
