@@ -36,7 +36,7 @@ def test_missing_or_empty_header_is_anonymous(on):
 
 
 # ── security ────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("peer", ["203.0.113.9", "10.2.0.1", "", None, "not-an-ip", "127.0.0.1; drop", "::ffff:203.0.113.9"])
+@pytest.mark.parametrize("peer", ["203.0.113.9", "10.2.0.1", "", None, "not-an-ip", "127.0.0.1; drop", "::ffff:203.0.113.9", 2130706433, b"127.0.0.1", ("127.0.0.1", 1)])
 def test_header_from_untrusted_peer_is_ignored(on, peer):
     assert identity.identify({"X-Forwarded-User": "admin", "X-Forwarded-Groups": "admins"}, peer) == identity.Identity()
 
@@ -90,6 +90,13 @@ def test_from_environ_reads_socketio_environ(on):
     who = identity.from_environ(env)
     assert who.user == "carol" and who.groups == ("ops",)        # asgi.scope client wins over REMOTE_ADDR
     assert identity.from_environ({"HTTP_X_FORWARDED_USER": "carol", "REMOTE_ADDR": "203.0.113.9"}) == identity.Identity()
+
+
+def test_from_environ_never_trusts_engineio_remote_addr(on):
+    # engineio hard-codes REMOTE_ADDR to 127.0.0.1; without asgi.scope there is no real peer to trust
+    assert identity.from_environ({"HTTP_X_FORWARDED_USER": "mallory", "REMOTE_ADDR": "127.0.0.1"}) == identity.Identity()
+    env = {"HTTP_X_FORWARDED_USER": "mallory", "REMOTE_ADDR": "127.0.0.1", "asgi.scope": {"client": ("203.0.113.9", 1)}}
+    assert identity.from_environ(env) == identity.Identity()
 
 
 # ── functional ──────────────────────────────────────────────────────────────
