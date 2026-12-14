@@ -55,6 +55,7 @@ from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
+from app.core import store
 from app.image import create_image_generator
 from app.document import generate_document_from_response, get_document_generator
 
@@ -72,6 +73,10 @@ limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
+
+# Per-user conversation storage endpoints - only when STORE_DB is set
+if store.enabled():
+    app.include_router(store.router)
 
 # Maximum file size (10MB)
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -641,6 +646,10 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                                 client[session_id]["context"].append({"role": "user", "content": client[session_id]["cot_prompt"]} )
                             # Remember answer
                             client[session_id]["context"].append({"role": "assistant", "content" : completion_text})
+                            # Save the conversation for a signed-in user (no-op unless STORE_DB is set)
+                            store_note = await store.save(client[session_id])
+                            if store_note:
+                                await sio.emit('update', {'update': store_note, 'voice': 'user'},room=session_id)
                     except Exception as erro:
                         # Unable to process prompt, give error
                         log(f"ERROR {erro}")
@@ -696,6 +705,8 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                 "content_ready": False  # flag when LLM response is complete
             }
         }
+        # Restore a signed-in user's last conversation (no-op unless STORE_DB is set)
+        await store.restore(client[session_id], env)
         # Start continuous task to send updates
         asyncio.create_task(send_update(session_id))
 
