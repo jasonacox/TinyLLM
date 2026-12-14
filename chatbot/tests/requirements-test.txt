@@ -1,0 +1,27 @@
+# Test dependencies for the chatbot test-suite: pip install -r chatbot/tests/requirements-test.txt
+# Unpinned on purpose, like the Dockerfile: CI then tests what an image built today would contain.
+
+# Test tooling
+pytest
+httpx
+pyyaml
+pylint
+
+# Imported (directly or through app.api.routes) by the tests
+fastapi
+python-socketio
+slowapi
+openai
+requests
+aiohttp
+beautifulsoup4
+pypdf
+pypandoc
+pandas
+pillow
+pillow-heif
+weaviate-client
+
+# Needed by FastAPI when app.api.routes is imported (templates, form uploads)
+jinja2
+python-multipart
