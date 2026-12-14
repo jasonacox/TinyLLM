@@ -77,32 +77,55 @@ def test_never_raises_and_fails_closed(on, headers):
 
 
 # ── integration ─────────────────────────────────────────────────────────────
-def test_from_request_uses_client_address(on):
-    req = SimpleNamespace(headers={"x-forwarded-user": "bob"}, client=SimpleNamespace(host="127.0.0.1"))
-    assert identity.from_request(req).user == "bob"
-    req = SimpleNamespace(headers={"x-forwarded-user": "bob"}, client=None)
-    assert identity.from_request(req) == identity.Identity()
+def scope(headers, peer="127.0.0.1"):
+    return {"headers": [(k.lower().encode(), v if isinstance(v, bytes) else v.encode()) for k, v in headers],
+            "client": (peer, 40000) if peer else None}
 
 
-def test_from_environ_reads_socketio_environ(on):
-    env = {"HTTP_X_FORWARDED_USER": "carol", "HTTP_X_FORWARDED_GROUPS": "ops", "REMOTE_ADDR": "203.0.113.9",
-           "asgi.scope": {"client": ("10.1.0.7", 5555)}}
-    who = identity.from_environ(env)
-    assert who.user == "carol" and who.groups == ("ops",)        # asgi.scope client wins over REMOTE_ADDR
+def test_from_request_and_from_environ_agree_on_the_same_bytes(on):
+    raw = scope([("X-Forwarded-User", "José"), ("X-Forwarded-Groups", "ops,café")])
+    by_http = identity.from_request(SimpleNamespace(scope=raw))
+    by_socket = identity.from_environ({"asgi.scope": raw, "HTTP_X_FORWARDED_USER": "ignored", "REMOTE_ADDR": "127.0.0.1"})
+    assert by_http == by_socket and by_http.user == "José" and by_http.groups == ("ops", "café")
+
+
+def test_no_client_or_no_scope_is_anonymous(on):
+    assert identity.from_request(SimpleNamespace(scope=scope([("X-Forwarded-User", "bob")], peer=None))) == identity.Identity()
     assert identity.from_environ({"HTTP_X_FORWARDED_USER": "carol", "REMOTE_ADDR": "203.0.113.9"}) == identity.Identity()
+    assert identity.from_scope(None) == identity.Identity()
 
 
 def test_from_environ_never_trusts_engineio_remote_addr(on):
     # engineio hard-codes REMOTE_ADDR to 127.0.0.1; without asgi.scope there is no real peer to trust
     assert identity.from_environ({"HTTP_X_FORWARDED_USER": "mallory", "REMOTE_ADDR": "127.0.0.1"}) == identity.Identity()
-    env = {"HTTP_X_FORWARDED_USER": "mallory", "REMOTE_ADDR": "127.0.0.1", "asgi.scope": {"client": ("203.0.113.9", 1)}}
+    env = {"REMOTE_ADDR": "127.0.0.1", "asgi.scope": scope([("X-Forwarded-User", "mallory")], peer="203.0.113.9")}
     assert identity.from_environ(env) == identity.Identity()
+
+
+def test_header_sent_twice_is_believed_by_neither_path(on):
+    twice = scope([("X-Forwarded-User", "victim"), ("X-Forwarded-User", "mallory")])
+    assert identity.from_scope(twice) == identity.Identity()
+    groups_twice = scope([("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", "staff"), ("x-forwarded-groups", "admins")])
+    assert identity.from_scope(groups_twice) == identity.Identity()
+    assert identity.identify({"X-Forwarded-User": "victim,mallory"}, "127.0.0.1") == identity.Identity()
+
+
+def test_underscore_spelling_cannot_add_groups_or_rename_the_user(on):
+    # engineio folds X_Forwarded_Groups into the same HTTP_* key as X-Forwarded-Groups; the ASGI scope does not
+    raw = scope([("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", "users"), ("X_Forwarded_Groups", "admins"), ("X_Forwarded_User", "root")])
+    env = {"asgi.scope": raw, "HTTP_X_FORWARDED_GROUPS": "admins,users", "HTTP_X_FORWARDED_USER": "root,alice"}
+    who = identity.from_environ(env)
+    assert (who.user, who.groups) == ("alice", ("users",))
+
+
+def test_header_that_is_not_utf8_is_ignored(on):
+    assert identity.from_scope(scope([("X-Forwarded-User", b"Jos\xe9")])) == identity.Identity()
 
 
 # ── functional ──────────────────────────────────────────────────────────────
 def test_spoofed_request_then_proxied_request(on):
-    spoof = SimpleNamespace(headers={"X-Forwarded-User": "admin"}, client=SimpleNamespace(host="198.51.100.4"))
-    real = SimpleNamespace(headers={"X-Forwarded-User": "dave", "X-Forwarded-Groups": "staff"}, client=SimpleNamespace(host="::1"))
+    spoof = SimpleNamespace(scope=scope([("X-Forwarded-User", "admin")], peer="198.51.100.4"))
+    real = SimpleNamespace(scope=scope([("X-Forwarded-User", "dave"), ("X-Forwarded-Groups", "staff")], peer="::1"))
     assert not identity.from_request(spoof).authenticated
     who = identity.from_request(real)
     assert (who.user, who.groups, who.authenticated) == ("dave", ("staff",), True)

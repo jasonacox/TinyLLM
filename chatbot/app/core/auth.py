@@ -92,15 +92,7 @@ def check(who, path="") -> tuple:
 
 def from_scope(scope) -> identity.Identity:
     """Identity for an ASGI http / websocket scope."""
-    asserted = (identity.IDENTITY_HEADER.lower(), identity.IDENTITY_GROUPS_HEADER.lower())
-    headers = {}
-    for key, value in scope.get("headers") or ():
-        key = key.decode("latin-1").lower()
-        if key in headers and key in asserted:
-            return identity.Identity()    # the header twice: one of them is not the proxy's. Believe neither.
-        headers[key] = value.decode("latin-1")
-    peer = scope.get("client") or ()
-    return identity.identify(headers, peer[0] if peer else None)
+    return identity.from_scope(scope)
 
 
 def _route_path(scope) -> str:
