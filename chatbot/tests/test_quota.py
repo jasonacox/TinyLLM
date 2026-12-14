@@ -23,10 +23,17 @@ class Clock:
 
 
 def environ(peer="203.0.113.5", **headers):
-    """A socket.io connect environ as engineio builds it for ASGI."""
-    env = {"asgi.scope": {"client": (peer, 40000)}, "REMOTE_ADDR": peer}
+    """A socket.io connect environ as engineio builds it for ASGI: the request's own headers in the scope
+    (x_forwarded_user=... is the header X-Forwarded-User) and the HTTP_* copies made from them."""
+    raw = [(k.replace("_", "-").encode(), str(v).encode()) for k, v in headers.items()]
+    env = {"asgi.scope": {"client": (peer, 40000), "headers": raw}, "REMOTE_ADDR": peer}
     env.update({"HTTP_" + k.upper(): v for k, v in headers.items()})
     return env
+
+
+def spend(sio, sid, messages, text, usage=None):
+    """Read a one-chunk reply through the token meter, as the send loop in routes does."""
+    return list(quota.metered(sio, sid, [_chunk(text, usage)], messages))
 
 
 @pytest.fixture
@@ -115,11 +122,29 @@ def test_count_tokens_prefers_usage_and_estimates_otherwise():
     assert quota.count_tokens([None, 7, {"content": None}, {"content": [None, "s", {"text": 5}]}], "abcd") == 2
 
 
+def test_a_reply_is_charged_however_the_reader_stops(clock, monkeypatch):
+    lim = limits(monkeypatch, clock, tokens_per_day=1000)
+    sio = FakeSio({"s": environ("127.0.0.1", x_forwarded_user="alice")})
+    ctx = [{"role": "user", "content": "x" * 40}]
+    tokens = lambda: lim._users["user:alice"].tokens
+    for event in quota.metered(sio, "s", [_chunk("y" * 20), _chunk("y" * 20), _chunk("never read")], ctx):
+        if event.choices[0].delta.content is None: continue
+        break                                                             # e.g. repeat detection
+    assert tokens() == 15                                                 # ceil((40 + 20) / 4): what was sent and read
+    with pytest.raises(KeyError):
+        for event in quota.metered(sio, "s", [_chunk("y" * 20), _chunk("z")], ctx):
+            sio.environs.clear(); raise KeyError("session gone")          # the client disconnected mid-reply
+    assert tokens() == 30
+    list(quota.metered(sio, "s", [_chunk(None), SimpleNamespace(choices=[]), object(), _chunk("y" * 20)], ctx))
+    assert tokens() == 30 and lim._users["addr:unknown"].tokens == 15     # odd chunks are skipped, never raise
+    assert quota.metered(sio, "s", False, ctx) is False                   # ask() gave up: nothing to read or charge
+
+
 def test_settings_parse_and_bad_numbers_are_refused(monkeypatch):
     monkeypatch.delenv("QUOTA_TOKENS_PER_DAY", raising=False); assert quota._limit("QUOTA_TOKENS_PER_DAY") == 0
     for raw, want in (("", 0), ("  ", 0), ("0", 0), (" 25 ", 25)):
         monkeypatch.setenv("QUOTA_TOKENS_PER_DAY", raw); assert quota._limit("QUOTA_TOKENS_PER_DAY") == want
-    for raw in ("-1", "ten", "1.5", "1e3", "+5", "5;rm"):
+    for raw in ("-1", "ten", "1.5", "1e3", "+5", "5;rm", "\u00b2"):      # "\u00b2" (superscript two) is a digit int() cannot read
         monkeypatch.setenv("QUOTA_TOKENS_PER_DAY", raw)
         with pytest.raises(ValueError, match="QUOTA_TOKENS_PER_DAY"):
             quota._limit("QUOTA_TOKENS_PER_DAY")
@@ -163,7 +188,7 @@ def test_exempt_group_has_no_limits(clock, monkeypatch):
     sio = FakeSio({"boss": environ("127.0.0.1", x_forwarded_user="root", x_forwarded_groups="staff, admins"),
                    "user": environ("127.0.0.1", x_forwarded_user="alice", x_forwarded_groups="staff")})
     async def go():
-        quota.spend_tokens(sio, "boss", [], "x" * 400); quota.spend_tokens(sio, "user", [], "x" * 400)
+        spend(sio, "boss", [], "x" * 400); spend(sio, "user", [], "x" * 400)
         boss = [await quota.blocked(sio, "boss") for _ in range(5)] + [await quota.blocked(sio, "boss", "image") for _ in range(5)]
         return boss, await quota.blocked(sio, "user")
     boss, user = asyncio.run(go())
@@ -195,6 +220,36 @@ def test_identity_header_from_an_untrusted_peer_buys_nothing(clock, monkeypatch)
     sio = FakeSio({"s": forged})
     assert asyncio.run(quota.blocked(sio, "s")) is False and asyncio.run(quota.blocked(sio, "s")) is True
     assert list(lim._users) == ["addr:203.0.113.5"]
+
+
+def test_underscore_spelled_headers_are_not_merged_into_the_proxy_headers(clock, monkeypatch):
+    """engineio turns '-' into '_' when it builds HTTP_* keys, so a client's own X_Forwarded_* header lands in the
+    same key as the one the proxy set. A proxy replaces only the hyphen spelling, so those keys must not be used."""
+    limits(monkeypatch, clock, per_minute=1)
+    monkeypatch.setattr(quota, "EXEMPT_GROUPS", frozenset({"admins"}))
+    env = environ("127.0.0.1", x_forwarded_user="alice", x_forwarded_groups="staff", x_forwarded_for="198.51.100.9")
+    env["asgi.scope"]["headers"] += [(b"x_forwarded_user", b"mallory"), (b"x_forwarded_groups", b"admins"), (b"x_forwarded_for", b"192.0.2.66")]
+    env.update(HTTP_X_FORWARDED_USER="alice,mallory", HTTP_X_FORWARDED_GROUPS="staff,admins", HTTP_X_FORWARDED_FOR="198.51.100.9,192.0.2.66")
+    assert quota.caller(env) == "user:alice"                              # not exempt, not a made-up name with a fresh budget
+    assert quota.client_address(env) == "198.51.100.9"                    # not the address the client asked for
+    sio = FakeSio({"s": env})
+    assert asyncio.run(quota.blocked(sio, "s")) is False and asyncio.run(quota.blocked(sio, "s")) is True
+    for junk in (None, "x", [None, 7, (b"x-forwarded-for",), ("x-forwarded-for", "192.0.2.66"), (b"x-forwarded-for", None)]):
+        env["asgi.scope"]["headers"] = junk                               # a scope that is not what ASGI promises: no exception
+        assert quota.caller(env) == "addr:127.0.0.1"
+
+
+def test_underscore_headers_through_the_real_engineio_translation(clock, monkeypatch):
+    asgi = pytest.importorskip("engineio.async_drivers.asgi")
+    monkeypatch.setattr(quota, "EXEMPT_GROUPS", frozenset({"admins"}))
+    scope = {"type": "http", "path": "/socket.io/", "method": "GET", "query_string": b"", "client": ("127.0.0.1", 40000),
+             "headers": [(b"x-forwarded-for", b"203.0.113.7"), (b"x-forwarded-for", b"198.51.100.9"), (b"x-forwarded-user", b"alice"),
+                         (b"x_forwarded_for", b"192.0.2.66"), (b"x_forwarded_groups", b"admins"), (b"x_forwarded_user", b"mallory")]}
+    async def receive(): return {"type": "http.request", "body": b""}
+    env = asyncio.run(asgi.translate_request(scope, receive, None))
+    assert env["HTTP_X_FORWARDED_GROUPS"] == "admins" and env["HTTP_X_FORWARDED_USER"] == "alice,mallory"   # what must not be read
+    assert quota.caller(env) == "user:alice"
+    assert quota.client_address(env) == "198.51.100.9"                    # two real X-Forwarded-For lines still join in order
 
 
 def test_user_and_address_keys_cannot_collide(clock):
@@ -263,11 +318,11 @@ def test_10k_checks_under_half_a_second(clock, monkeypatch):
 def test_hook_is_a_cheap_noop_when_off(clock):
     class Untouchable:
         def __getattr__(self, name): raise AssertionError(f"the idle hook touched sio.{name}")
-    sio = Untouchable()
+    sio, stream = Untouchable(), [_chunk("text")]
     async def go():
         for _ in range(10_000):
             assert await quota.blocked(sio, "s") is False and await quota.blocked(sio, "s", "image") is False
-            quota.spend_tokens(sio, "s", [], "text")
+            assert quota.metered(sio, "s", stream, []) is stream            # the reply stream is handed back unwrapped
     t0 = time.perf_counter(); asyncio.run(go()); assert time.perf_counter() - t0 < 0.5
     assert len(quota.LIMITS) == 0 and quota.model_allowed("anything") is True
 
@@ -304,7 +359,7 @@ def test_counters_are_exact_under_concurrent_tasks_and_worker_threads(clock, mon
 def test_unusable_environ_fails_closed_into_one_shared_bucket(clock, monkeypatch, env):
     limits(monkeypatch, clock, per_minute=1, tokens_per_day=50)
     sio = FakeSio({"s": env})
-    quota.spend_tokens(sio, "s", "not a list", object(), usage=object())  # garbage in: no exception
+    spend(sio, "s", "not a list", object(), usage=object())  # garbage in: no exception
     assert asyncio.run(quota.blocked(sio, "s")) is False
     assert asyncio.run(quota.blocked(sio, "s")) is True                   # still limited, never waved through
     assert all(k in ("addr:unknown", "addr:127.0.0.1") for k in quota.LIMITS._users)
@@ -387,6 +442,10 @@ def test_model_command_refuses_and_lists_only_allowed_models(chat, monkeypatch):
     assert "llama3.2:3b" in chat.notes()[-1] and "gpt-big" not in chat.notes()[-1] and "Llama3:8B" not in chat.notes()[-1]
     asyncio.run(chat.routes.handle_message("s1", {"prompt": "/model llama3.2:3b", "show": True}))
     assert session["model"] == "llama3.2:3b"
+    from app.core import llm
+    monkeypatch.setattr(llm, "resident_models", lambda ttl=5.0: {"gpt-big:latest"})     # an Ollama backend: the list with ● / ○ marks
+    asyncio.run(chat.routes.handle_message("s1", {"prompt": "/model list", "show": True}))
+    assert "○ llama3:8b" in chat.notes()[-1] and "gpt-big" not in chat.notes()[-1] and "Llama3:8B" not in chat.notes()[-1]
 
 
 def test_message_over_the_rate_limit_never_reaches_the_llm_and_keeps_the_conversation(chat, monkeypatch):
@@ -427,6 +486,34 @@ def test_image_limit_stops_before_the_generator_is_called(chat, monkeypatch):
     send("/image"); send("/image edit"); assert calls == ["a red kite"]   # usage errors are not charged
     chat.clock.t += 16 * 3600
     send("/image a green kite"); assert calls == ["a red kite", "a green kite"]
+
+
+def test_disconnecting_mid_reply_does_not_avoid_the_token_charge(chat, monkeypatch):
+    """The real send loop. The session is removed while the reply streams, as handle_disconnect does when the
+    browser tab closes; the loop then dies on the missing session, and the part that was generated is charged."""
+    lim = limits(monkeypatch, chat.clock, tokens_per_day=1000)
+    routes = chat.routes
+    chat.environs["gone"] = environ("127.0.0.1", x_forwarded_user="alice")
+    def stream(sid):
+        yield _chunk("y" * 200)
+        routes.client.pop(sid)                                            # handle_disconnect
+        chat.environs.pop(sid)
+        yield _chunk("y" * 200)
+        yield _chunk("never read")
+    async def fake_ask(prompt, sid=None, sio=None):
+        routes.client[sid]["context"].append({"role": "user", "content": prompt}); return stream(sid)
+    monkeypatch.setattr(routes, "ask", fake_ask)
+    async def go():
+        await routes.handle_connect("gone", {})
+        routes.client["gone"].update(cot=False, think=False, context=[], prompt="x" * 400)
+        for _ in range(100):
+            if "user:alice" in lim._users and "gone" not in routes.client: return
+            await asyncio.sleep(0.05)
+    try:
+        asyncio.run(go())
+    finally:
+        routes.client.pop("gone", None)
+    assert lim._users["user:alice"].tokens == 200                         # ceil((400 + 200 + 200) / 4)
 
 
 def test_inert_when_off_handlers_behave_exactly_as_before(chat, monkeypatch):
@@ -530,7 +617,7 @@ def test_end_to_end_over_a_real_socket(clock, monkeypatch):
 def test_estimate_is_charged_when_the_stream_has_no_usage(clock, monkeypatch):
     lim = limits(monkeypatch, clock, tokens_per_day=1000)
     sio = FakeSio({"s": environ("127.0.0.1", x_forwarded_user="alice")})
-    quota.spend_tokens(sio, "s", [{"role": "user", "content": "x" * 400}], "y" * 400, None)
+    spend(sio, "s", [{"role": "user", "content": "x" * 400}], "y" * 400, None)
     assert lim._users["user:alice"].tokens == 200
 
 

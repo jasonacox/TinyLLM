@@ -576,12 +576,10 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         response= await ask(client[session_id]["prompt"],session_id, sio)
                         completion_text = ''
                         tokens = 0
-                        usage = None
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
                         stime = time.time()
-                        for event in response:
-                            usage = getattr(event, "usage", None) or usage
+                        for event in quota.metered(sio, session_id, response, client[session_id]["context"]):
                             event_text = event.choices[0].delta.content
                             # check for no tokens or a string just full of nany number of newlines only
                             if tokens == 0 and event_text and event_text.strip() == "":
@@ -617,7 +615,6 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                             # Send entire completion_text to client
                             await sio.emit('update', {'update': completion_text, 'voice': 'ai'},room=session_id)
                             tokens = len(completion_text)/4
-                        quota.spend_tokens(sio, session_id, client[session_id]["context"], completion_text, usage)
                         # Update footer with stats
                         await sio.emit('update', {'update':
                                                   f"TinyLLM Chatbot {VERSION} - {client[session_id]['model']} - Tokens: {tokens} - TPS: {tokens/(time.time()-stime):.1f}",

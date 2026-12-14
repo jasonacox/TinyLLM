@@ -54,7 +54,7 @@ CHARS_PER_TOKEN = 4             # estimate used when the API reports no usage
 def _limit(name) -> int:
     """A non-negative integer setting. A bad value stops startup rather than silently meaning 'no limit'."""
     raw = os.environ.get(name, "").strip() or "0"
-    if not raw.isdigit():
+    if not raw.isdecimal():
         raise ValueError(f"{name} must be a whole number, 0 or more (got {raw!r})")
     return int(raw)
 
@@ -170,13 +170,32 @@ def _bucket_address(text):
     return str(addr)
 
 
+def _headers(environ) -> dict:
+    """Request headers by their exact lower-case name, from the ASGI scope. Never the environ's HTTP_* keys:
+    engineio makes those by turning '-' into '_', which merges a client's own X_Forwarded_For, X_Forwarded_User
+    or X_Forwarded_Groups into the value a proxy set (a proxy replaces only the name spelled with hyphens)."""
+    headers = {}
+    for pair in (environ.get("asgi.scope") or {}).get("headers") or ():
+        try:
+            name, value = pair[0].decode("latin-1").lower(), pair[1].decode("latin-1")
+        except (AttributeError, IndexError, KeyError, TypeError):
+            continue
+        headers[name] = f"{headers[name]},{value}" if name in headers else value
+    return headers
+
+
+def _peer(environ) -> str:
+    """The connecting address. Never REMOTE_ADDR: engineio sets it to a constant 127.0.0.1."""
+    client = (environ.get("asgi.scope") or {}).get("client") or ()
+    return str((client[0] if client else "") or "")
+
+
 def client_address(environ) -> str:
     """The client address for a socket.io environ. X-Forwarded-For is read only when the peer is a
     trusted proxy, from the right, stopping at the first hop that is not itself a trusted proxy."""
-    client = (environ.get("asgi.scope") or {}).get("client") or ()
-    peer = str((client[0] if client else "") or "")      # never REMOTE_ADDR: engineio sets it to a constant 127.0.0.1
+    peer = _peer(environ)
     if identity.trusted_peer(peer):
-        for hop in reversed(str(environ.get("HTTP_X_FORWARDED_FOR", "")).split(",")[-MAX_HOPS:]):
+        for hop in reversed(_headers(environ).get("x-forwarded-for", "").split(",")[-MAX_HOPS:]):
             if not identity.trusted_peer(hop):
                 peer = hop if _bucket_address(hop) else peer    # junk in the header: fall back to the proxy
                 break
@@ -186,7 +205,7 @@ def client_address(environ) -> str:
 def caller(environ):
     """The key quotas are counted under for a socket.io environ, or None for a member of an exempt group."""
     environ = environ if isinstance(environ, dict) else {}
-    who = identity.from_environ(environ)
+    who = identity.identify(_headers(environ), _peer(environ))
     if who.authenticated:
         return None if EXEMPT_GROUPS.intersection(who.groups) else f"user:{who.user}"
     return f"addr:{client_address(environ)}"
@@ -224,13 +243,26 @@ def count_tokens(messages, completion, usage=None) -> int:
     return math.ceil(chars / CHARS_PER_TOKEN)
 
 
-def spend_tokens(sio, session_id, messages, completion, usage=None):
-    """Charge a finished reply to the caller's daily token budget. No-op without QUOTA_TOKENS_PER_DAY."""
-    if not LIMITS.tokens_per_day:
-        return
-    key = caller(sio.get_environ(session_id))
-    if key:
-        LIMITS.add_tokens(key, count_tokens(messages, completion, usage))
+def metered(sio, session_id, stream, messages):
+    """Wrap a reply stream so it is charged to the caller's daily token budget when the loop reading it ends,
+    however it ends: read to the end, cut short, or abandoned because the client disconnected mid-reply (the
+    caller is looked up here, while the socket still exists). Returns `stream` itself without QUOTA_TOKENS_PER_DAY."""
+    key = caller(sio.get_environ(session_id)) if LIMITS.tokens_per_day and stream else None
+    return _metered(key, stream, messages) if key else stream
+
+
+def _metered(key, stream, messages):
+    usage, text = None, []
+    try:
+        for event in stream:
+            usage = getattr(event, "usage", None) or usage
+            try:
+                text.append(event.choices[0].delta.content)
+            except (AttributeError, IndexError, TypeError):
+                pass
+            yield event
+    finally:                                    # also runs when the reader drops the stream part-way
+        LIMITS.add_tokens(key, count_tokens(messages, "".join(t for t in text if isinstance(t, str)), usage))
 
 
 def model_allowed(name) -> bool:
