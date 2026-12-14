@@ -87,30 +87,44 @@ def trusted_peer(peer) -> bool:
 
 
 def identify(headers, peer) -> Identity:
-    """Identity for a request given its headers (any case-insensitive-ish mapping) and peer address."""
+    """Identity for a request given its headers (a mapping, or (name, value) pairs) and peer address."""
     if not enabled() or not trusted_peer(peer):
         return Identity()
-    lowered = {str(k).lower(): v for k, v in dict(headers).items()}
+    asserted = (IDENTITY_HEADER.lower(), IDENTITY_GROUPS_HEADER.lower())
+    lowered = {}
+    for key, value in (headers.items() if hasattr(headers, "items") else headers):
+        key = str(key).lower()
+        if key in lowered and key in asserted:
+            return Identity()             # sent twice: one copy is not the proxy's. Believe neither.
+        lowered[key] = value
     user = _clean(lowered.get(IDENTITY_HEADER.lower()))
-    if not user:
+    if not user or "," in user:           # a comma is how two copies of a header look once joined
         return Identity()
     raw = lowered.get(IDENTITY_GROUPS_HEADER.lower(), "") if IDENTITY_GROUPS_HEADER else ""
     groups = tuple(dict.fromkeys(g for g in (_clean(x) for x in str(raw).split(",")) if g))
     return Identity(user=user, groups=groups, authenticated=True)
 
 
+def from_scope(scope) -> Identity:
+    """Identity for an ASGI http / websocket scope. The one place header bytes are decoded, so the
+    same bytes always name the same user: UTF-8, and a header that is not valid UTF-8 is ignored."""
+    pairs = []
+    for key, value in (scope or {}).get("headers") or ():
+        try:
+            pairs.append((key.decode("ascii"), value.decode("utf-8")))
+        except (UnicodeDecodeError, AttributeError):
+            continue
+    client = (scope or {}).get("client") or ()
+    return identify(pairs, client[0] if client else None)
+
+
 def from_request(request) -> Identity:
     """Identity for a FastAPI / Starlette request."""
-    peer = request.client.host if request.client else None
-    return identify(request.headers, peer)
+    return from_scope(request.scope)
 
 
 def from_environ(environ) -> Identity:
-    """Identity for a python-socketio connect environ (WSGI-style HTTP_* keys plus asgi.scope).
-    The peer comes only from asgi.scope: engineio fills REMOTE_ADDR with a constant 127.0.0.1,
-    which would make every caller look like a trusted proxy."""
-    scope = environ.get("asgi.scope") or {}
-    client = scope.get("client") or ()
-    peer = client[0] if client else None
-    headers = {k[5:].replace("_", "-"): v for k, v in environ.items() if k.startswith("HTTP_")}
-    return identify(headers, peer)
+    """Identity for a python-socketio connect environ. Both the peer and the headers come from
+    asgi.scope: engineio fills REMOTE_ADDR with a constant 127.0.0.1, which would make every caller
+    look like a trusted proxy, and its HTTP_* copies join repeated headers into one value."""
+    return from_scope(environ.get("asgi.scope"))
