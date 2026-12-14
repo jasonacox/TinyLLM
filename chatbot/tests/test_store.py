@@ -257,6 +257,15 @@ def test_cross_site_socket_gets_no_history(db):
         assert len(connect("alice", **extra)["context"]) == 3, extra
 
 
+def test_jsonp_socket_handshake_gets_no_history(db):
+    """A <script> tag sends no Origin (and old browsers no Sec-Fetch-Site), and engineio answers it with script."""
+    store.save_messages("alice", None, turns(2, "secret"))
+    for query in ("EIO=4&transport=polling&j=0", "j=7", "EIO=4&j=1&transport=polling"):
+        session = connect("alice", QUERY_STRING=query)
+        assert session["context"] == BASE and "store_owner" not in session, query
+    assert len(connect("alice", QUERY_STRING="EIO=4&transport=polling&t=jj")["context"]) == 3
+
+
 def test_erased_history_is_not_written_back_by_an_open_session(db):
     session = connect("alice")
     exchange(session, "my secret plan"); exchange(session, "more secrets")
@@ -268,6 +277,22 @@ def test_erased_history_is_not_written_back_by_an_open_session(db):
     session["context"] = copy.deepcopy(BASE)                                  # /reset replaces the context list
     exchange(session, "fresh start")
     assert contents("alice")[-1] == ["fresh start", "ok"] and b"secret" not in db.read_bytes()
+
+
+def test_erased_history_is_not_written_back_after_the_context_is_trimmed(db):
+    """llm.py answers "maximum context length" by replacing the context with a shorter copy of itself."""
+    session = connect("alice")
+    exchange(session, "my secret plan"); exchange(session, "more secrets"); exchange(session, "third")
+    assert store.delete_conversations("alice") == 1
+    exchange(session, "after erasure")
+    session["context"] = session["context"][:1] + session["context"][3:]      # the trim keeps "more secrets" in memory
+    exchange(session, "after trim")
+    assert contents("alice") == [["after erasure", "ok"], ["after trim", "ok"]] and b"secret" not in db.read_bytes()
+    exchange(session, "and on")
+    assert contents("alice")[-1] == ["after trim", "ok", "and on", "ok"]
+    session["context"] = session["context"][:1] + session["context"][3:]      # trimmed again: still nothing comes back
+    exchange(session, "later")
+    assert contents("alice")[-1] == ["later", "ok"] and b"secret" not in db.read_bytes()
 
 
 def test_failures_do_not_log_message_content(db, caplog):

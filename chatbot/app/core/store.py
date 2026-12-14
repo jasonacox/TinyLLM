@@ -44,7 +44,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -225,6 +225,8 @@ def _same_site(environ) -> bool:
     a hostile page riding the user's proxy login must not be handed their saved conversation."""
     if environ.get("HTTP_SEC_FETCH_SITE", "same-origin") not in ("same-origin", "none"):
         return False
+    if "j" in parse_qs(environ.get("QUERY_STRING", "")):
+        return False                                    # JSONP polling: a <script> tag sends no Origin to check
     origin = environ.get("HTTP_ORIGIN")
     if not origin:
         return True
@@ -265,11 +267,14 @@ async def save(session):
         context = session["context"]
         if session.get("store_list") is not context:                # first save, or the context was replaced
             session["store_list"], session["store_skip"] = context, session["store_start"]
+            if session.get("store_erased"):                         # a trimmed copy may still hold erased turns
+                session["store_skip"] = max(session["store_start"], len(context) - 2)
         messages = context[session["store_skip"]:]                  # a copy: the worker never sees a live list
         typed = messages[-2].get("content") if session.get("visible") and len(messages) > 1 else ""
         session["store_id"], skipped = await asyncio.to_thread(
             save_messages, owner, session.get("store_id"), messages, typed if isinstance(typed, str) else "")
         session["store_skip"] += skipped
+        session["store_erased"] = session.get("store_erased") or skipped > 0
     except Exception as err:
         logger.warning("store: save failed, conversation continues in memory: %s: %s", type(err).__name__, err)
     return session.pop("store_note", None)
