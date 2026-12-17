@@ -66,9 +66,16 @@ def _number(name, default):
     except ValueError:
         return default
 
+# An IP entry is compared in its canonical spelling, so "[2606:4700::1111]" and "2606:4700:0::1111" both match
+def _entry(text):
+    entry = text.strip().lower().lstrip("*").strip(".")
+    try:
+        return str(ipaddress.ip_address(entry.strip("[]")))
+    except ValueError:
+        return entry
+
 def _hosts(name):
-    entries = (e.strip().lower().lstrip("*").strip(".") for e in os.environ.get(name, "").split(","))
-    return [e for e in entries if e]
+    return [e for e in map(_entry, os.environ.get(name, "").split(",")) if e]
 
 def enabled():
     """True when any SSRF policy variable is set - otherwise fetching is untouched"""

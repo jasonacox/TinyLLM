@@ -198,6 +198,17 @@ def test_host_lists_parse_spaces_case_wildcards_and_empty_items(monkeypatch):
     assert urlguard._hosts("URL_ALLOW_HOSTS") == []
 
 
+@pytest.mark.parametrize("entry", ["2606:4700::1111", "[2606:4700::1111]", "[2606:4700:0:0::1111]", "2606:4700:0::1111"])
+def test_an_ipv6_entry_matches_with_brackets_or_a_longer_spelling(monkeypatch, entry):
+    monkeypatch.setenv("URL_DENY_HOSTS", entry)
+    with pytest.raises(urlguard.UrlBlocked):
+        urlguard.check_url("http://[2606:4700::1111]/")
+    with pytest.raises(urlguard.UrlBlocked):
+        urlguard.check_address("name.example", "2606:4700::1111")
+    monkeypatch.setenv("URL_DENY_HOSTS", ""); monkeypatch.setenv("URL_ALLOW_HOSTS", entry)
+    assert urlguard.check_url("http://[2606:4700::1111]/")
+
+
 class FakeBody:
     def __init__(self, body, charset="utf-8", status=200, headers=None):
         self.body, self.charset, self.status, self.url = body, charset, status, "http://example.com/"
