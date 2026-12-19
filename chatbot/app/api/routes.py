@@ -331,7 +331,7 @@ async def alert(data: dict):
 # Return list of available models
 @app.get('/models')
 async def list_models():
-    return get_models()
+    return await asyncio.to_thread(get_models)           # /v1/models is a blocking request; keep it off the loop
 
 @app.get('/models/detail')
 async def list_models_detail():
@@ -498,6 +498,20 @@ async def download_document(filename: str):
 # Mount the SocketIO app at the root - this must be last to avoid intercepting other routes
 app.mount("/", socket_app)
 
+# Helper function to read the (synchronous) LLM token stream without blocking the event loop
+_STREAM_END = object()
+
+async def stream_events(response):
+    """Yield the events of the stream returned by ask(). Each one is pulled on a worker thread, so a
+    model that is slow to produce the next token stalls only this session, not the event loop."""
+    iterator = iter(response)
+    try:
+        while (event := await asyncio.to_thread(next, iterator, _STREAM_END)) is not _STREAM_END:
+            yield event
+    finally:
+        if hasattr(response, "close"):
+            response.close()                            # reader stopped early (disconnect, repeat, error): hang up on the LLM
+
 # Helper function to check for repeating text from LLM
 async def is_repeating_exact(text: str, session_id=None) -> bool:
     window = REPEAT_WINDOW
@@ -579,7 +593,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
                         stime = time.time()
-                        for event in response:
+                        async for event in stream_events(response):
                             event_text = event.choices[0].delta.content
                             # check for no tokens or a string just full of nany number of newlines only
                             if tokens == 0 and event_text and event_text.strip() == "":
