@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 import requests
@@ -136,6 +137,8 @@ def cleanup_old_sessions():
 @asynccontextmanager
 async def lifespan(app: FastAPI): # pylint: disable=unused-argument,redefined-outer-name
     log("Starting chatbot...")
+    if not PROMPT_RO and not prompts_token_required():
+        log("WARNING: POST /saveprompts is open to anyone who can reach this port - set TOKEN or PROMPT_RO=true to restrict it.")
     yield
     log("Shutting down chatbot...")
     rag_documents.close()
@@ -269,12 +272,55 @@ async def get_prompts():
         prompts["READONLY"] = True
     return prompts
 
+# Limits for POST /saveprompts
+MAX_PROMPT_LENGTH = 65536       # Characters per prompt
+MAX_TEMPERATURE = 2.0           # LLM_temperature must be 0 to this
+MAX_MAXTOKENS = 10000000        # LLM_max_tokens must be 0 to this
+
+# Saving prompts requires TOKEN once it has been changed from the default
+def prompts_token_required():
+    return TOKEN not in ("", "secret")
+
+# Constant-time check of a token supplied by a client
+def prompts_token_valid(token):
+    return isinstance(token, str) and secrets.compare_digest(token.encode(), TOKEN.encode())
+
+# Check a /saveprompts payload - returns an error message or None if acceptable
+def validate_prompts(data):
+    for key, value in data.items():
+        if key == "READONLY" or key not in prompts:
+            return "Unknown setting"
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            return f"Invalid value for {key}"
+        if isinstance(value, str) and len(value) > MAX_PROMPT_LENGTH:
+            return f"{key} must be at most {MAX_PROMPT_LENGTH} characters"
+        try:
+            if key == "LLM_temperature":
+                if not 0 <= float(value) <= MAX_TEMPERATURE:
+                    return f"LLM_temperature must be between 0 and {MAX_TEMPERATURE}"
+            elif key == "LLM_max_tokens":
+                if not 0 <= int(value) <= MAX_MAXTOKENS:
+                    return f"LLM_max_tokens must be between 0 and {MAX_MAXTOKENS}"
+            elif not isinstance(value, str):
+                return f"{key} must be text"
+        except (ValueError, OverflowError):
+            return f"Invalid number for {key}"
+    return None
+
 # POST requests to update prompts
 @app.post('/saveprompts')
 async def update_prompts(data: dict):
     global prompts, baseprompt, sio, TEMPERATURE, MAXTOKENS, AGENTNAME
     if PROMPT_RO:
         return ({"Result": "Prompts are read-only"})
+    # Token is removed from the payload so it is never logged or saved
+    token = data.pop("token", None)
+    if prompts_token_required() and not prompts_token_valid(token):
+        log("Save prompts: Missing or invalid token")
+        raise HTTPException(status_code=401, detail="Admin token required")
+    error = validate_prompts(data)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
     oldbaseprompt = prompts["baseprompt"]
     oldagentname = prompts["agentname"]
     debug(f"Received prompts: {data}")
