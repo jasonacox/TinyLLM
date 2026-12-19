@@ -55,6 +55,7 @@ from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
+from app.core import ops
 from app.image import create_image_generator
 from app.document import generate_document_from_response, get_document_generator
 
@@ -314,6 +315,9 @@ async def show_version_api():
     if DEBUG:
         return {'version': "%s DEBUG MODE" % VERSION}
     return {'version': VERSION, 'model': MYMODEL}
+
+# Health checks and optional Prometheus metrics: /healthz, /readyz, /metrics
+ops.install(app)
 
 # Send an alert to all clients
 @app.post('/alert')
@@ -606,6 +610,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                                     if in_thinking:
                                         continue
                                 await sio.emit('update', {'update': chunk, 'voice': 'ai'}, room=session_id)
+                        ops.observe_llm(client[session_id]["model"], time.time() - stime, tokens)
                         # Check to see if thinking filter blocked all tokens
                         if in_thinking:
                             # Disable thinking filter and reprocess
@@ -753,6 +758,7 @@ async def handle_message(session_id, data):
         log(f"Invalid session {session_id}")
         await handle_invalid_session(session_id)
         return
+    ops.count_message()
     p = data["prompt"]
     client[session_id]["visible"] = data["show"]
     # Did we get a start command? Use greeting prompt.

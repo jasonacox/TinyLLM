@@ -113,6 +113,8 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `RESULTS`               | 1                                        | Number of results to return from RAG |
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
+| `METRICS_ENABLED`       | false                                    | Serve Prometheus metrics at `/metrics` |
+| `METRICS_TOKEN`         |                                          | Bearer token required to read `/metrics` (optional) |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive). For more details, see the comments in `chatbot/app/core/config.py`.
 
@@ -232,6 +234,33 @@ pip install -r requirements.txt
 # Run the chatbot web server - change the base URL to be where you host your llmserver
 OPENAI_API_BASE="http://localhost:8000/v1" python3 server.py
 ```
+
+### Health Checks, Metrics and Kubernetes
+
+The chatbot answers two probe endpoints, always on:
+
+* `GET /healthz` - liveness. Returns `{"status": "ok"}` if the process is up. Makes no external calls.
+* `GET /readyz` - readiness. Returns `{"status": "ready"}` if the LLM backend answered `GET {OPENAI_API_BASE}/models`, otherwise HTTP 503 with `{"status": "not ready", "reason": "llm_unreachable"}` (or `llm_timeout`, `llm_http_error`). The result is cached for 5 seconds and the check runs off the event loop with a 2 second timeout.
+
+Set `METRICS_ENABLED=true` to also serve `GET /metrics` in Prometheus text format: version, uptime, active sessions, messages, LLM requests by kind, errors, and a per-model histogram of LLM stream duration with a chunk (approximate token) counter. Metrics reveal usage, so the endpoint is off by default; set `METRICS_TOKEN` to require `Authorization: Bearer <token>`. At most 20 model names are used as label values; any further ones are counted as `other`.
+
+```bash
+curl -s localhost:5000/healthz
+curl -s -o /dev/null -w "%{http_code}\n" localhost:5000/readyz
+curl -s -H "Authorization: Bearer $METRICS_TOKEN" localhost:5000/metrics
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: tinyllm-chatbot
+    authorization:
+      credentials: your-metrics-token
+    static_configs:
+      - targets: ["chatbot:5000"]
+```
+
+A minimal Helm chart is in [helm/tinyllm-chatbot](helm/tinyllm-chatbot/). It runs a single replica on purpose: sessions are held in process memory, see the chart README.
 
 ### Chat Commands and Retrieval Augmented Generation (RAG)
 
