@@ -74,6 +74,10 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `PORT`                  | 5000                                     | Port for chatbot server |
 | `MAXCLIENTS`            | 1000                                     | Max concurrent clients |
 | `TOKEN`                 | secret                                   | Admin token for TinyLLM |
+| `AUTH_REQUIRED`         | false                                    | Require a signed-in user from an authenticating reverse proxy (see Sign-in and Roles) |
+| `AUTH_ADMIN_USERS`      |                                          | Comma separated users allowed to save prompts and send alerts when `AUTH_REQUIRED` is true |
+| `AUTH_ADMIN_GROUPS`     |                                          | Comma separated groups whose members are admins |
+| `AUTH_ALLOWED_GROUPS`   |                                          | Optional comma separated groups; when set only their members may use the chatbot |
 | `MAXTOKENS`             | 0                                        | Max tokens to send to LLM for RAG |
 | `AGENT_NAME`            |                                          | Name of your bot |
 | `ONESHOT`               | false                                    | Enable one-shot mode |
@@ -232,6 +236,68 @@ pip install -r requirements.txt
 # Run the chatbot web server - change the base URL to be where you host your llmserver
 OPENAI_API_BASE="http://localhost:8000/v1" python3 server.py
 ```
+
+### Sign-in and Roles (optional)
+
+By default anyone who can reach the chatbot can use it and change its prompts, and `/alert` is guarded only by `TOKEN`. To require sign-in, put an authenticating reverse proxy (oauth2-proxy, Authelia, Pomerium, an OIDC/SAML ingress ...) in front of the chatbot and set `AUTH_REQUIRED=true`. The chatbot does not talk to your identity provider itself: the proxy signs users in and passes the user name (and groups) along in a header.
+
+| Variable                 | Default            | Description |
+|--------------------------|--------------------|-------------|
+| `IDENTITY_HEADER`        |                    | Header in which the proxy sends the user name, e.g. `X-Forwarded-User` or `X-Forwarded-Email`. Required when `AUTH_REQUIRED` is true |
+| `IDENTITY_GROUPS_HEADER` | X-Forwarded-Groups | Header in which the proxy sends the user's groups (comma separated) |
+| `TRUSTED_PROXIES`        | 127.0.0.1,::1      | Comma separated IPs / CIDRs of the proxy. The headers are ignored from any other address |
+
+With `AUTH_REQUIRED=true`:
+
+* Every page, API route and the socket.io connection answer `401` unless the request carries a user name from a trusted proxy. Only `/favicon.ico` is public.
+* Saving or resetting prompts (`/saveprompts`, `/resetprompts`) and `/alert` need an admin (`AUTH_ADMIN_USERS` or a member of `AUTH_ADMIN_GROUPS`); everyone else gets `403`. `/alert` still needs `TOKEN` in its body as well. If neither admin variable is set, nobody is an admin.
+* If `AUTH_ALLOWED_GROUPS` is set, users outside those groups get `403` everywhere (admins must be members too).
+* If `IDENTITY_HEADER` is not set the chatbot answers every request with `503` instead of letting everyone in.
+* User and group names are compared exactly (case-sensitive).
+
+Minimal example with [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) (fill in your own provider, client and cookie settings):
+
+```yaml
+services:
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0
+    ports:
+      - 4180:4180                        # the only published port
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: http://chatbot:5000
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://idp.example.com/
+      OAUTH2_PROXY_CLIENT_ID: tinyllm
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_REDIRECT_URL: https://chat.example.com/oauth2/callback
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_PASS_USER_HEADERS: "true"   # sends X-Forwarded-User / -Email / -Groups upstream
+    networks:
+      auth:
+        ipv4_address: 172.30.0.2
+  chatbot:
+    image: jasonacox/chatbot
+    # no "ports:" here - the chatbot must only be reachable through the proxy
+    environment:
+      AUTH_REQUIRED: "true"
+      IDENTITY_HEADER: X-Forwarded-Email
+      TRUSTED_PROXIES: 172.30.0.2
+      AUTH_ADMIN_USERS: admin@example.com
+      # AUTH_ADMIN_GROUPS: chatbot-admins
+      # AUTH_ALLOWED_GROUPS: staff
+    networks:
+      auth:
+        ipv4_address: 172.30.0.3
+networks:
+  auth:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+> **Security:** the identity header is the whole sign-in. The chatbot port must not be reachable except through the proxy: do not publish it, and list only the proxy's own address in `TRUSTED_PROXIES` (not a whole subnet shared with other containers). The proxy must overwrite, not append to, any identity header sent by the browser; a request that carries the header twice is treated as not signed in. Do not set uvicorn's `FORWARDED_ALLOW_IPS` / `--forwarded-allow-ips` to `*`: that lets a client choose the address it appears to come from. If the proxy runs on the same host and sends `X-Forwarded-For`, start uvicorn with `--no-proxy-headers`, otherwise uvicorn replaces the proxy's address with the browser's and nobody is trusted. A socket that is already connected stays connected until it drops, even if the user's proxy session ends first.
 
 ### Chat Commands and Retrieval Augmented Generation (RAG)
 
