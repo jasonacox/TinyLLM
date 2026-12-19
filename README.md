@@ -86,7 +86,12 @@ docker exec -it ollama ollama run mistral
 
 If you use the TinyLLM Chatbot (see below) with Ollama, make sure you specify the model via: `LLM_MODEL="llama3"` This will cause Ollama to download and run this model. It may take a while to start on first run unless you run one of the `ollama run` or `curl` commands above.
 
-When choosing a local model for a GPU, [estimate VRAM by model, quantization, and context length](https://nocthost.com/tools/llm-memory-calculator).
+There are helpful GPU calculators for picking a local LLM that fits your hardware:
+
+- [NoctHost LLM memory calculator](https://nocthost.com/tools/llm-memory-calculator) (vendor) - VRAM by model, quantization, and context length
+- [Hugging Face model memory calculator](https://huggingface.co/spaces/hf-accelerate/model-memory-usage) (vendor) - inference and training memory for any Hugging Face-hosted model and precision
+- [LLM vRAM Estimator](https://smcleod.net/vram-estimator/) - model size, context, and GGUF quant levels, which Ollama users can match directly
+- [LLM Inference Calculator](https://llm-inference-calculator-delta.vercel.app) (open source) - VRAM and latency across 400+ models on 100+ GPUs
 
 ### Keeping models resident (no reloads)
 
