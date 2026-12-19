@@ -17,7 +17,7 @@ hops between servers pays that load again and again. See README.md for the pairi
 
     pip install fastapi uvicorn httpx pyyaml
     cp router.yaml.example router.yaml      # edit pools/backends
-    uvicorn tinyrouter:app --host 0.0.0.0 --port 8000
+    python3 tinyrouter.py                   # listens on 127.0.0.1:8000; set HOST / PORT to change
 
 Config (router.yaml):
     pools:
@@ -411,4 +411,4 @@ async def _stream(b: Backend, payload: dict, t0: float, path: str = "/v1/chat/co
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8000")))
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))

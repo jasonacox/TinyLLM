@@ -31,14 +31,15 @@ cp router/router.yaml.example router/router.yaml        # pools -> backends
 cp router/placement.yaml.example router/placement.yaml  # what to keep resident where
 python3 router/warm.py --status                         # see what is loaded now
 python3 router/warm.py                                  # pin the placement
-uvicorn tinyrouter:app --app-dir router --host 0.0.0.0 --port 8000
+python3 router/tinyrouter.py                            # listens on 127.0.0.1:8000
 ```
 
 Point the chatbot at the router: `OPENAI_API_BASE=http://<router>:8000/v1 LLM_MODEL=chat`.
 
-> **Security:** the router binds `0.0.0.0` with **no authentication** by default — keep it behind your LAN/firewall,
-> or bind it locally (`HOST=127.0.0.1 python3 router/tinyrouter.py`, or `--host 127.0.0.1` with uvicorn). It never
-> forwards the client's `Authorization` header to backends.
+> **Security:** the router has **no authentication**, so by default it listens only on `127.0.0.1`. To reach it from
+> other machines, or from a container that can't reach the host's loopback, start it with
+> `HOST=0.0.0.0 python3 router/tinyrouter.py` and keep it behind your LAN/firewall. It never forwards the client's
+> `Authorization` header to backends.
 
 Optional `keep_alive:` (top level of `router.yaml`, e.g. `-1` or `30m`) is injected into every request sent to a
 `kind: ollama` backend, so whatever the router routes to stays resident; a client-supplied `keep_alive` wins, and

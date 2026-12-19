@@ -1,5 +1,5 @@
 """TinyLLM Router tests — categories: unit, security, performance, retry, integration, functional, frame."""
-import asyncio, json, os, subprocess, sys, time
+import asyncio, json, os, runpy, subprocess, sys, time
 from pathlib import Path
 
 import httpx
@@ -401,3 +401,13 @@ def test_warm_cli_help_and_status_run(tmp_path, fake_ollama):
     assert r.returncode == 0 and "missing=[]" in r.stdout
     r = subprocess.run([sys.executable, str(HERE / "warm.py"), "--placement", str(pl)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "llama3:8b=warm" in r.stdout
+
+
+def test_listens_on_loopback_unless_host_is_set(monkeypatch):
+    hosts = []
+    monkeypatch.setattr("uvicorn.run", lambda app, host, port: hosts.append(host))
+    monkeypatch.delenv("HOST", raising=False)
+    runpy.run_path(str(HERE / "tinyrouter.py"), run_name="__main__")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    runpy.run_path(str(HERE / "tinyrouter.py"), run_name="__main__")
+    assert hosts == ["127.0.0.1", "0.0.0.0"]                                    # no auth, so LAN access is opt-in
