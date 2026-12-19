@@ -119,6 +119,10 @@
                         <input type="checkbox" id="auto_chunk" name="auto_chunk" value="1" checked><br><br>
                         <label for="chunk_size">Chunk Size:</label><br>
                         <input type="text" id="chunk_size" name="chunk_size" value="{{ chunk_size }}"><br><br>
+                        {%- if rag_acl %}
+                        <label for="allowed_groups">Allowed Groups (comma separated: group, user:name or public):</label><br>
+                        <input type="text" id="allowed_groups" name="allowed_groups" value="" maxlength="4096" style="width: 100%; "><br><br>
+                        {%- endif %}
                         <!-- Hidden fields for filename and temp filename -->
                         <input type="hidden" id="filename" name="filename" value="{{ filename }}">
                         <input type="hidden" id="tmp_filename" name="tmp_filename" value="{{ tmp_filename }}">

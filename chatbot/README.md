@@ -111,6 +111,8 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `WEAVIATE_LIBRARY`      | tinyllm                                  | Weaviate library to use |
 | `WEAVIATE_AUTH_KEY`     |                                          | Weaviate Auth Key |
 | `RESULTS`               | 1                                        | Number of results to return from RAG |
+| `RAG_ACL`               | false                                    | Only return RAG chunks the caller is allowed to see (see [Document Permissions](#document-permissions-rag_acl)) |
+| `RAG_ACL_DEFAULT`       | private                                  | With `RAG_ACL`: `private` hides documents that have no allowed groups, `public` shows them |
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
 
@@ -262,6 +264,16 @@ Some RAG (Retrieval Augmented Generation) features including:
 
 See the [rag](../rag/) for more details about RAG.
 
+#### Document Permissions (RAG_ACL)
+
+Optional and off by default. With `RAG_ACL=true` (set it on the chatbot **and** on the Document Manager), each stored chunk can carry an `allowed_groups` list, and `/rag` (including `RAG_ONLY` and `/rag on`) only retrieves a chunk when that list contains one of the caller's groups, `user:<caller's name>`, or `public`. The restriction is a filter inside the Weaviate vector query, so hidden chunks are never ranked or counted. `/rag list` only shows libraries that hold something the caller may see.
+
+* The caller is the user and groups asserted by your authenticating reverse proxy (`IDENTITY_HEADER`, `IDENTITY_GROUPS_HEADER`, `TRUSTED_PROXIES`). Without an identity, a caller only sees `public` documents.
+* In the Document Manager the upload form gains an "Allowed Groups" field: comma separated `group`, `user:name` or `public` (letters, digits and `. _ @ + -`, up to 64 characters each, at most 32 entries). Matching is exact and case-sensitive.
+* Documents with no allowed groups: with `RAG_ACL_DEFAULT=private` (the default) nobody retrieves them; with `public`, new documents are stored as `public` and a library that has never had a restricted document is searched as before.
+* Existing libraries need no migration step, but see the previous point for what is returned from them. The `allowed_groups` property is added to a library the first time a document with groups is ingested into it. From then on, older chunks in that library that have no groups are hidden (under either default) until you re-ingest them with groups.
+* There is no admin bypass, and the Document Manager itself still shows every document to anyone who can sign in to it.
+
 ### Image Generation
 
 The chatbot supports image generation through two providers:
@@ -376,6 +388,8 @@ Below are the main environment variables for the Document Manager (Weaviate):
 | `WEAVIATE_GRPC_PORT`  | 50051             | Weaviate gRPC port |
 | `WEAVIATE_LIBRARY`    | tinyllm           | Weaviate library to use |
 | `WEAVIATE_AUTH_KEY`   |                   | Weaviate Auth Key |
+| `RAG_ACL`             | false             | Ask for allowed groups when ingesting (see [Document Permissions](#document-permissions-rag_acl)) |
+| `RAG_ACL_DEFAULT`     | private           | With `RAG_ACL`: `public` stores `public` on documents ingested without groups |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive).
 
