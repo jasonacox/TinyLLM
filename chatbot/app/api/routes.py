@@ -17,6 +17,7 @@ github.com/jasonacox/TinyLLM
 import asyncio
 import base64
 import datetime
+import hmac
 import io
 import json
 import os
@@ -319,13 +320,18 @@ async def show_version_api():
 @app.post('/alert')
 async def alert(data: dict):
     # Send an alert to all clients
-    # Make sure TOKEN is set and matches
-    if "token" in data and "message" in data and data["token"] == TOKEN:
-        debug(f"Received alert: {data}")
+    # Make sure TOKEN is set and matches - constant-time compare on bytes
+    token = data.get("token")
+    if ("message" in data and isinstance(token, str) and
+            hmac.compare_digest(token.encode("utf-8", "surrogatepass"), TOKEN.encode("utf-8", "surrogatepass"))):
+        debug(f"Received alert: {repr(data['message'])[:200]}")
         await sio.emit('update', {'update': data["message"], 'voice': 'user'})
         return ({'status': 'Alert sent'})
     else:
-        log(f"Alert: Invalid token or missing message: {data}")
+        # Never log the submitted token: a near miss or a typo'd field would put the secret in the log.
+        # Field names and a bounded repr() of the message only, so the line cannot be forged or flooded.
+        fields = ", ".join(repr(k)[:40] for k in list(data)[:10])
+        log(f"Alert: Invalid token or missing message - fields: {fields} - message: {repr(data.get('message'))[:200]}")
         return ({'status': 'Invalid Token or missing message'})
 
 # Return list of available models
