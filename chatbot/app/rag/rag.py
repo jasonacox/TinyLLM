@@ -26,6 +26,7 @@ from app.core.config import (log, debug, MYMODEL, MAXTOKENS, SEARXNG, RESULTS,
                         ALPHA_KEY)
 from app.rag.documents import Documents
 from app.core.llm import ask_llm
+from app.core import urlguard
 
 # Function - Get weather for location
 async def get_weather(location):
@@ -103,8 +104,9 @@ async def get_news(topic, max=10):
 # Function - Extract text from URL
 async def extract_text_from_url(url):
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, allow_redirects=True) as response:
+        # urlguard returns the plain aiohttp session and request unless a URL_* policy is set
+        async with urlguard.client_session() as session:
+            async with urlguard.get(session, url) as response:
                 if response.status == 200:
                     # Route extraction based on content type
                     if ";" in response.headers["Content-Type"]:
@@ -121,7 +123,7 @@ async def extract_text_from_url(url):
                         "application/xml": extract_text_from_text,
                     }
                     if content_type in content_handlers:
-                        return await content_handlers[content_type](response)
+                        return urlguard.wrap_untrusted(await content_handlers[content_type](response))
                     else:
                         return "Unsupported content type"
                 else:
