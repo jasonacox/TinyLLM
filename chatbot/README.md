@@ -95,10 +95,9 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `IMAGE_STEPS`           | 20                                       | Steps for SwarmUI image generation |
 | `IMAGE_SEED`            | -1                                       | Seed for SwarmUI image generation |
 | `IMAGE_TIMEOUT`         | 300                                      | Timeout for image generation (seconds) |
-| `OPENAI_IMAGE_MODEL`    | dall-e-3                                 | OpenAI image model (dall-e-2 or dall-e-3) |
-| `OPENAI_IMAGE_SIZE`     | 1024x1024                                | OpenAI image size |
-| `OPENAI_IMAGE_QUALITY`  | standard                                 | OpenAI image quality (standard or hd) |
-| `OPENAI_IMAGE_STYLE`    | vivid                                    | OpenAI image style (vivid or natural) |
+| `OPENAI_IMAGE_MODEL`    | gpt-image-2.6-flare                      | OpenAI image model (dall-e-2 and dall-e-3 were shut down on 12 May 2026) |
+| `OPENAI_IMAGE_SIZE`     | 1024x1024                                | OpenAI image size (see [IMAGE_CONFIG.md](IMAGE_CONFIG.md)) |
+| `OPENAI_IMAGE_QUALITY`  | auto                                     | OpenAI image quality (low, medium, high, xhigh, max or auto) |
 | `IMAGE_WIDTH`           | 1024                                     | Image width |
 | `IMAGE_HEIGHT`          | 1024                                     | Image height |
 | `REPEAT_WINDOW`         | 200                                      | Window size for repetition detection |
@@ -267,7 +266,7 @@ See the [rag](../rag/) for more details about RAG.
 The chatbot supports image generation through two providers:
 
 1. **SwarmUI** (default) - Local image generation using Stable Diffusion models
-2. **OpenAI** - Cloud-based image generation using DALL-E models
+2. **OpenAI** - Cloud-based image generation using GPT image models
 
 #### SwarmUI Configuration
 
@@ -282,7 +281,7 @@ export IMAGE_MODEL="OfficialStableDiffusion/sd_xl_base_1.0"
 ```bash
 export IMAGE_PROVIDER="openai"
 export OPENAI_API_KEY="your-openai-api-key"
-export OPENAI_IMAGE_MODEL="dall-e-3"
+export OPENAI_IMAGE_MODEL="gpt-image-2.6-flare"
 ```
 
 See [IMAGE_CONFIG.md](IMAGE_CONFIG.md) for complete configuration options.
