@@ -113,6 +113,12 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `RESULTS`               | 1                                        | Number of results to return from RAG |
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
+| `URL_BLOCK_PRIVATE`     | false                                    | Refuse pasted URLs that resolve to loopback, private, CGNAT or other non-global addresses |
+| `URL_ALLOW_HOSTS`       |                                          | Comma list of hosts (and subdomains) that may be fetched; if set, all others are refused |
+| `URL_DENY_HOSTS`        |                                          | Comma list of hosts (and subdomains) or IPs that are refused; deny wins over allow |
+| `URL_MAX_BYTES`         |                                          | Max size of a fetched URL body (10485760 once any `URL_*` policy is set) |
+| `URL_MAX_REDIRECTS`     |                                          | Max redirects followed for a fetched URL (10 once any `URL_*` policy is set) |
+| `URL_UNTRUSTED_WRAP`    | false                                    | Wrap fetched URL text in delimiters marking it as untrusted data, not instructions |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive). For more details, see the comments in `chatbot/app/core/config.py`.
 
@@ -261,6 +267,29 @@ Some RAG (Retrieval Augmented Generation) features including:
 ```
 
 See the [rag](../rag/) for more details about RAG.
+
+#### URL Fetch Guard (optional)
+
+When a user pastes a URL, the chatbot server fetches it. On a server that can reach internal services, that fetch can be pointed at cloud metadata (`169.254.169.254`), `localhost` admin ports or intranet hosts, and the fetched text can carry instructions for the LLM. The guard is off by default; with no `URL_*` variable set, fetching works exactly as before.
+
+Setting `URL_BLOCK_PRIVATE=true`, `URL_ALLOW_HOSTS`, `URL_DENY_HOSTS`, `URL_MAX_BYTES` or `URL_MAX_REDIRECTS` turns the guard on. Once on, it always:
+
+* allows only `http` and `https`, and refuses URLs with `user:password@`, whitespace or backslashes
+* refuses decimal, octal, hex and short IP spellings (`http://2130706433/`, `http://0x7f.1/`)
+* refuses unspecified (`0.0.0.0`), link-local (including cloud metadata), multicast and reserved addresses, also when written as IPv4-mapped, 6to4 or NAT64 IPv6
+* checks every address a host name resolves to and connects only to a checked address (protects against DNS rebinding)
+* re-checks every redirect hop, and caps redirects, body size (after decompression) and total time (30 seconds)
+
+`URL_BLOCK_PRIVATE=true` additionally refuses loopback, RFC1918, IPv6 ULA, CGNAT and any other non-global address. A refused URL shows the usual `[ERROR: Unable to read URL]` and the reason is logged.
+
+```bash
+# Example: public internet only, 2 MB pages, mark fetched text as untrusted
+-e URL_BLOCK_PRIVATE=true -e URL_MAX_BYTES=2097152 -e URL_UNTRUSTED_WRAP=true
+```
+
+`URL_UNTRUSTED_WRAP=true` is independent of the above. It wraps fetched text in `<<<UNTRUSTED_CONTENT_xxxxxxxx>>>` markers with a notice that the text is data, not instructions. This lowers the chance that the LLM follows instructions hidden in a page. It does not remove it.
+
+The guard covers URLs pasted into the chat. It does not cover URLs imported through the Document Manager.
 
 ### Image Generation
 
