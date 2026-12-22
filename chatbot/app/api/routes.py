@@ -55,6 +55,7 @@ from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
+from app.core import quota
 from app.image import create_image_generator
 from app.document import generate_document_from_response, get_document_generator
 
@@ -331,13 +332,13 @@ async def alert(data: dict):
 # Return list of available models
 @app.get('/models')
 async def list_models():
-    return get_models()
+    return quota.allowed_models(get_models())
 
 @app.get('/models/detail')
 async def list_models_detail():
     """Models with residency: [{id, resident}] — resident True/False on Ollama, null when unknown.
     Resident models are listed first; they answer without a load delay."""
-    return await asyncio.to_thread(get_models_detail)    # /api/ps is a blocking request; keep it off the loop
+    return quota.allowed_models(await asyncio.to_thread(get_models_detail))    # /api/ps is a blocking request; keep it off the loop
 
 # Upload a file
 @app.post('/upload')
@@ -579,7 +580,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
                         stime = time.time()
-                        for event in response:
+                        for event in quota.metered(sio, session_id, response, client[session_id]["context"]):
                             event_text = event.choices[0].delta.content
                             # check for no tokens or a string just full of nany number of newlines only
                             if tokens == 0 and event_text and event_text.strip() == "":
@@ -722,7 +723,7 @@ async def change_model(session_id, model):
             if model == "":
                 model = MYMODEL
             # Verify model is valid
-            list_of_models = get_models()
+            list_of_models = quota.allowed_models(get_models())      # MODEL_ALLOW applies to this event too
             if model not in list_of_models:
                 log(f"Requested invalid model {model}")
                 if len(client[session_id]["context"]) > 2:
@@ -753,6 +754,8 @@ async def handle_message(session_id, data):
         log(f"Invalid session {session_id}")
         await handle_invalid_session(session_id)
         return
+    if await quota.blocked(sio, session_id):                # over a quota: user has been told, nothing goes to the LLM
+        return {'status': 'Quota exceeded'}
     p = data["prompt"]
     client[session_id]["visible"] = data["show"]
     # Did we get a start command? Use greeting prompt.
@@ -1029,7 +1032,7 @@ async def handle_model_command(session_id, p):
          # Open Model Dialog
         await sio.emit('model_dialog', {}, room=session_id)
         return
-    model_list = get_models()
+    model_list = quota.allowed_models(get_models())
     if not args in model_list:
         args = args.lower()
     if args in model_list and args != current_model:
@@ -1041,7 +1044,7 @@ async def handle_model_command(session_id, p):
                                   'model': args}, room=session_id)
     elif args in ["list", "help"]:
         msg = f'Current LLM Model: {client[session_id]["model"]}\n'
-        detail = await asyncio.to_thread(get_models_detail)
+        detail = quota.allowed_models(await asyncio.to_thread(get_models_detail))
         if any(d["resident"] is not None for d in detail):
             marked = [("● " if d["resident"] else "○ ") + d["id"] for d in detail]
             msg += f'- Available Models (● resident, ○ would load on first use): {", ".join(marked)}\n'
@@ -1156,6 +1159,8 @@ async def handle_image_command(session_id, p):
         except Exception:
             pass
 
+    if await quota.blocked(sio, session_id, "image"):       # QUOTA_IMAGES_PER_DAY
+        return
     image_encoded = await current_image_generator.generate(prompt, **gen_kwargs)
     if image_encoded:
         # Handle different response formats - OpenAI returns raw base64, SwarmUI returns data URI

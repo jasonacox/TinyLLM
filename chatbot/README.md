@@ -73,6 +73,11 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `LITELLM_KEY`           |                                          | LiteLLM Secret Key (optional) |
 | `PORT`                  | 5000                                     | Port for chatbot server |
 | `MAXCLIENTS`            | 1000                                     | Max concurrent clients |
+| `QUOTA_REQUESTS_PER_MINUTE` |                                      | Chat messages each user may send per minute (unset or 0 = no limit). See [Quotas and Model Policy](#quotas-and-model-policy) |
+| `QUOTA_TOKENS_PER_DAY`  |                                          | LLM tokens each user may use per UTC day (unset or 0 = no limit) |
+| `QUOTA_IMAGES_PER_DAY`  |                                          | `/image` generations each user may run per UTC day (unset or 0 = no limit) |
+| `QUOTA_EXEMPT_GROUPS`   |                                          | Comma separated identity groups that have no quotas, e.g. `admins` |
+| `MODEL_ALLOW`           |                                          | Comma separated model names or globs users may select, e.g. `llama3:8b,qwen3:*` (unset = all models) |
 | `TOKEN`                 | secret                                   | Admin token for TinyLLM |
 | `MAXTOKENS`             | 0                                        | Max tokens to send to LLM for RAG |
 | `AGENT_NAME`            |                                          | Name of your bot |
@@ -261,6 +266,31 @@ Some RAG (Retrieval Augmented Generation) features including:
 ```
 
 See the [rag](../rag/) for more details about RAG.
+
+### Quotas and Model Policy
+
+Optional, and off unless you set one of the variables. On a shared chatbot they stop one user from using up the GPU or an API budget for everyone.
+
+* `QUOTA_REQUESTS_PER_MINUTE` - messages per user per minute. A token bucket: a user can send that many at once, then one more every `60 / limit` seconds. Every message counts, including `/` commands and the greeting sent when the page loads.
+* `QUOTA_TOKENS_PER_DAY` - tokens per user per day, reset at 00:00 UTC. The count is the API `usage` total when the reply stream carries one, otherwise an estimate of one token per 4 characters of the conversation sent plus the reply. The budget is checked before a message and charged after the reply, so the reply that crosses the limit is still delivered. Helper calls (intent router, `/think`, toxicity check) are not counted.
+* `QUOTA_IMAGES_PER_DAY` - `/image` generations per user per day, reset at 00:00 UTC.
+* `QUOTA_EXEMPT_GROUPS` - members of these identity groups have no quotas.
+* `MODEL_ALLOW` - the models users may see and switch to: exact names, or globs with `*`, `?` and `[...]` (case sensitive). It applies to the model dialog, the `/model` command and the socket `model` event. New sessions still start on `LLM_MODEL`, so include it in the list.
+
+A user who hits a limit sees which one and when it resets, e.g. `[Slow down: the limit is 10 messages per minute. Try again in 6 seconds. Your conversation is kept.]`. Nothing is sent to the LLM and the conversation is not changed.
+
+A "user" is the name passed by an authenticating reverse proxy (`IDENTITY_HEADER`, see `app/core/identity.py`). Without one, the client IP address is used (IPv6 by /64), which is weak: everyone behind the same NAT or proxy shares one budget, and a client that can change address gets a new one. `X-Forwarded-For` is believed only when the connection comes from an address in `TRUSTED_PROXIES` (default `127.0.0.1,::1`).
+
+Counters are kept in memory by the chatbot process: they reset when it restarts, and each replica counts on its own. Running several replicas behind a load balancer needs shared state (e.g. Redis), which is not implemented.
+
+```bash
+# 10 messages a minute, 50k tokens and 5 images a day per user, two models on offer
+docker run -d -p 5000:5000 \
+    -e OPENAI_API_BASE="http://localhost:8000/v1" \
+    -e QUOTA_REQUESTS_PER_MINUTE=10 -e QUOTA_TOKENS_PER_DAY=50000 -e QUOTA_IMAGES_PER_DAY=5 \
+    -e MODEL_ALLOW="llama3:8b,qwen3:*" \
+    -v $PWD/.tinyllm:/app/.tinyllm --name chatbot jasonacox/chatbot
+```
 
 ### Image Generation
 
