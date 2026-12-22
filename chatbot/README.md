@@ -113,6 +113,8 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `RESULTS`               | 1                                        | Number of results to return from RAG |
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
+| `STORE_DB`              |                                          | SQLite file for per-user saved conversations, e.g. `.tinyllm/store.db`. Empty = off (see Saved Conversations) |
+| `STORE_RETENTION_DAYS`  | 0                                        | Delete saved conversations not updated for this many days (0 = keep forever) |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive). For more details, see the comments in `chatbot/app/core/config.py`.
 
@@ -353,6 +355,30 @@ export INTENT_ROUTER_LLM="your-fast-model-name"
 ```
 
 <img width="800" alt="image" src="https://github.com/user-attachments/assets/422a7c13-ec6f-43bb-a959-e37d0bb709ec" />
+
+#### Saved Conversations
+
+By default a conversation lives in memory for one browser connection and is gone after a reload or a restart. Setting `STORE_DB` to a SQLite file path saves each signed-in user's conversation after every completed exchange and restores their most recent one when they connect again (`/reset` starts a new one). Nothing changes while `STORE_DB` is unset.
+
+"Signed-in" means a user name passed by an authenticating reverse proxy: set `IDENTITY_HEADER` (e.g. `X-Forwarded-User`) and `TRUSTED_PROXIES` as described in `app/core/identity.py`. Anonymous visitors are never saved and can read nothing, so there is no shared history between strangers. The proxy must pass the browser's `Host` header through unchanged.
+
+```bash
+export STORE_DB=.tinyllm/store.db
+export STORE_RETENTION_DAYS=90          # optional
+export IDENTITY_HEADER=X-Forwarded-User
+```
+
+Each user can reach only their own data (somebody else's conversation id answers 404):
+
+| Request | Result |
+|---------|--------|
+| `GET /conversations` | List my conversations (id, title, created, updated), newest first |
+| `GET /conversations/{id}` | One conversation with its messages |
+| `GET /conversations/export` | Everything stored about me as one JSON download |
+| `DELETE /conversations/{id}` | Delete one conversation |
+| `DELETE /conversations` | Delete all of my conversations |
+
+Only text is saved - uploaded and generated images are not. There is no screen for browsing old conversations yet, and a restored conversation is given back to the LLM as context but is not redrawn in the chat window. If the database is missing, locked or damaged the chat carries on in memory and the problem is logged.
 
 ## Document Manager (Weaviate)
 
