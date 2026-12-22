@@ -22,6 +22,7 @@ import json
 import os
 import re
 import time
+import hashlib
 from contextlib import asynccontextmanager
 import requests
 
@@ -352,8 +353,9 @@ async def upload_file(request: Request, file: UploadFile = File(...), session_id
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large. Maximum size is 10MB")
 
-    # Update session activity
-    last_activity[session_id] = time.time()
+    # Update session activity - known sessions only, so a made-up ID leaves nothing behind
+    if session_id in client:
+        last_activity[session_id] = time.time()
     cleanup_old_sessions()
 
     # Open the image, checking for HEIC format
@@ -878,11 +880,16 @@ async def show_version(session_id):
     await sio.emit('update', {'update': '[TinyLLM Version: %s - Session: %s]' % (VERSION, session_id), 'voice': 'user'}, room=session_id)
     client[session_id]["prompt"] = ''
 
+def session_label(session_id):
+    # The socket ID is all /upload asks for, so never show one user another user's ID.
+    # A short one-way label still lets an operator tell sessions apart.
+    return hashlib.sha256(session_id.encode()).hexdigest()[:8]
+
 async def show_sessions(session_id):
     result = ""
     x = 1
     for s in client:
-        result += f"* {x}: {s}\n"
+        result += f"* {x}: {session_label(s)}{' (you)' if s == session_id else ''}\n"
         x += 1
     await sio.emit('update', {'update': '[Sessions: %s]\n%s' % (len(client), result), 'voice': 'user'}, room=session_id)
     client[session_id]["prompt"] = ''
