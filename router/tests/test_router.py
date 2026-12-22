@@ -239,7 +239,7 @@ def test_metrics_endpoint_exposes_prometheus_series(fake_ollama):
 
 
 def test_sighup_reload_swaps_pools_and_keeps_live_state(tmp_path, fake_ollama):
-    o1, o2 = fake_ollama(loaded=["llama3:8b"]), fake_ollama(loaded=["mistral"])
+    o1, o2 = fake_ollama(loaded=["llama3:8b"]), fake_ollama(models=["mistral"], loaded=["mistral"])
     p = tmp_path / "r.yaml"
     p.write_text(yaml.safe_dump({"pools": {"chat": [{"url": o1.url, "model": "llama3:8b"}]}, "health_interval": 999}))
     tr.STATE.clear(); tr.STATE.update(tr.load_config(str(p)))
@@ -255,7 +255,7 @@ def test_sighup_reload_swaps_pools_and_keeps_live_state(tmp_path, fake_ollama):
 
 
 def test_sighup_reload_sweeps_new_backends_immediately(tmp_path, fake_ollama):
-    o1, o2 = fake_ollama(loaded=["llama3:8b"]), fake_ollama(loaded=["mistral"])
+    o1, o2 = fake_ollama(loaded=["llama3:8b"]), fake_ollama(models=["mistral"], loaded=["mistral"])
     p = tmp_path / "r.yaml"
     p.write_text(yaml.safe_dump({"pools": {"chat": [{"url": o1.url, "model": "llama3:8b"}]}, "health_interval": 999}))
     tr.STATE.clear(); tr.STATE.update(tr.load_config(str(p)))
@@ -411,3 +411,130 @@ def test_listens_on_loopback_unless_host_is_set(monkeypatch):
     monkeypatch.setenv("HOST", "0.0.0.0")
     runpy.run_path(str(HERE / "tinyrouter.py"), run_name="__main__")
     assert hosts == ["127.0.0.1", "0.0.0.0"]                                    # no auth, so LAN access is opt-in
+
+
+# ── review fixes (PR #38) ───────────────────────────────────────────────────
+def _pool(*servers, model="llama3:8b"):
+    bs = [tr.Backend(x.url, model) for x in servers]
+    tr.STATE.clear(); tr.STATE.update(pools={"chat": bs}, health_interval=999, request_timeout=5, queue_timeout=0.0)
+    return bs
+
+
+@pytest.mark.parametrize("status", [404, 429])
+@pytest.mark.parametrize("stream", [False, True])
+def test_404_and_429_fail_over_and_never_mark_resident(fake_ollama, status, stream):
+    b1, b2 = _pool(fake_ollama(chat_status=status), fake_ollama(loaded=[], reply="from-good"))
+    with TestClient(tr.app) as c:
+        b1.resident, b2.resident, before = True, False, b1.latency                # the refusing one is the preferred pick
+        r = c.post("/v1/chat/completions", json={"model": "chat", "stream": stream, "messages": []})
+    assert r.status_code == 200 and b"from-good" in r.content
+    assert b1.healthy and b1.errors == 1 and b1.latency == before, "a 404/429 is not an outage and not a timing sample"
+    assert b1.resident is (status == 429), "a 404 means the model is not there"
+    assert (b1.inflight, b2.inflight) == (0, 0)
+
+
+def test_all_backends_404_returns_the_404_not_a_503(fake_ollama):
+    _pool(fake_ollama(chat_status=404), fake_ollama(chat_status=404))
+    with TestClient(tr.app) as c:
+        r = c.post("/v1/chat/completions", json={"model": "chat", "messages": []})
+    assert r.status_code == 404 and r.json() == {"error": "status 404"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_other_4xx_passes_through_without_marking_resident(fake_ollama, stream):
+    (b,) = _pool(fake_ollama(loaded=[], chat_status=400))
+    with TestClient(tr.app) as c:
+        before = b.latency
+        r = c.post("/v1/chat/completions", json={"model": "chat", "stream": stream, "messages": []})
+    assert r.status_code == 400 and r.json() == {"error": "status 400"}
+    assert not b.resident and b.latency == before and b.inflight == 0
+
+
+def test_cancelled_non_stream_request_releases_inflight(fake_ollama):
+    (b,) = _pool(fake_ollama(slow=2.0))
+    b.healthy = True
+    async def go():
+        task = asyncio.create_task(tr._proxy("/v1/chat/completions", {"messages": []}, "chat", False))
+        await asyncio.sleep(0.3)
+        assert b.inflight == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(go())
+    assert b.inflight == 0
+
+
+def test_stream_client_gone_before_first_byte_releases_inflight(fake_ollama):
+    (b,) = _pool(fake_ollama())
+    b.healthy = True
+    async def go():
+        resp = await tr._proxy("/v1/chat/completions", {"stream": True, "messages": []}, "chat", True)
+        assert b.inflight == 1, "the stream owns the slot until the response ends"
+        async def receive(): return {"type": "http.disconnect"}
+        async def send(_msg): raise OSError("client went away")
+        try:
+            await resp({"type": "http", "asgi": {"spec_version": "2.0"}}, receive, send)
+        except BaseException:  # noqa: BLE001 — how Starlette reports the disconnect varies by version
+            pass
+    asyncio.run(go())
+    assert b.inflight == 0
+
+
+def test_stream_that_dies_before_first_chunk_fails_over(fake_ollama):
+    b1, b2 = _pool(fake_ollama(truncate_stream=True), fake_ollama(loaded=[], reply="from-good"))
+    with TestClient(tr.app) as c:
+        b1.resident, b2.resident = True, False
+        r = c.post("/v1/chat/completions", json={"model": "chat", "stream": True, "messages": []})
+    assert r.status_code == 200 and b"from-good" in r.content
+    assert b1.errors == 1 and (b1.inflight, b2.inflight) == (0, 0)
+
+
+def test_backend_listed_in_two_pools_shares_one_inflight_counter(tmp_path):
+    p = tmp_path / "r.yaml"
+    p.write_text("pools:\n  chat:\n    - {url: 'http://a/', model: m, max_inflight: 1}\n  fast:\n    - {url: http://a, model: m}\n    - {url: http://a, model: other}\n")
+    pools = tr.load_config(str(p))["pools"]
+    assert pools["chat"][0] is pools["fast"][0] and pools["fast"][1] is not pools["fast"][0]
+    pools["chat"][0].healthy = True; pools["chat"][0].inflight = 1
+    assert tr.pick(pools["fast"], "m") is None, "the cap is reached whichever pool the request came through"
+
+
+@pytest.mark.parametrize("raw", [b"{not json", b"[1, 2]", b'"chat"', b"\xff"])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/embeddings"])
+def test_bad_request_body_is_400(fake_ollama, raw, path):
+    _pool(fake_ollama())
+    with TestClient(tr.app) as c:
+        assert c.post(path, content=raw, headers={"Content-Type": "application/json"}).status_code == 400
+
+
+def test_backend_without_the_model_is_unhealthy(fake_ollama):
+    b = tr.Backend(fake_ollama(models=["llama3:8b"]).url, "qwen3:8b")
+    async def go():
+        async with httpx.AsyncClient() as client:
+            await tr.check_backend(client, b)
+    asyncio.run(go())
+    assert not b.healthy and "qwen3:8b" in b.last_error
+
+
+def test_model_key_ignores_a_registry_port():
+    assert tr._model_key("registry.example:5000/team/qwen3") == "registry.example:5000/team/qwen3:latest"
+    assert tr._model_key("registry.example:5000/team/qwen3:8b") == "registry.example:5000/team/qwen3:8b"
+    assert tr._model_key("qwen3") == "qwen3:latest" and tr._model_key("qwen3:8b") == "qwen3:8b"
+
+
+def test_keep_alive_pin_falls_back_to_embed_for_embedding_models(fake_ollama):
+    o = fake_ollama(models=["bge-m3"], loaded=["bge-m3"], embed_only=["bge-m3"])
+    b = tr.Backend(o.url, "bge-m3")
+    async def go():
+        async with httpx.AsyncClient() as client:
+            await tr.check_backend(client, b, keep_alive=-1)
+    asyncio.run(go())
+    assert [c[2].get("keep_alive") for c in o.calls if c[0] == "POST" and c[1] == "/api/embed"] == [-1]
+    cold = fake_ollama(models=["bge-m3"], loaded=[], embed_only=["bge-m3"])
+    assert warm.warm(cold.url, "bge-m3").startswith("loaded in") and "bge-m3" in cold.loaded
+
+
+def test_pinned_check_does_not_depend_on_the_current_year():
+    year = time.gmtime().tm_year
+    assert warm.pinned(f"{year + 292}-03-30T00:00:00") and warm.pinned(f"{year + 293}-01-10T00:00:00")
+    assert not warm.pinned(f"{year}-12-31T23:59:59") and not warm.pinned(f"{year + 1}-01-01T00:00:00")
+    assert not warm.pinned("") and not warm.pinned("0001-01-01T00:00:00")

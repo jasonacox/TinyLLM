@@ -28,12 +28,13 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PINNED_YEAR = "2319"                     # keep_alive=-1 shows as an expires_at ~300 years out
+PINNED_YEARS_AHEAD = 100                 # keep_alive=-1 shows as an expires_at ~292 years after the pin
 
 
 def _get(url, timeout=5):
@@ -52,6 +53,13 @@ def loaded_models(url):
     return {m["name"]: (m.get("expires_at") or "")[:19] for m in _get(f"{url}/api/ps").get("models", [])}
 
 
+def pinned(expires_at):
+    """True if an /api/ps expires_at is far enough out to be keep_alive=-1. That date is "pin time + ~292
+    years", so it moves with the calendar: compare against today, never against a fixed year."""
+    year = expires_at[:4]
+    return year.isdigit() and int(year) - time.gmtime().tm_year >= PINNED_YEARS_AHEAD
+
+
 def warm(url, model, keep_alive=-1):
     """Load+pin one model. Returns 'warm', 'loaded in Ns', or 'fail: reason'."""
     try:
@@ -61,10 +69,16 @@ def warm(url, model, keep_alive=-1):
         return f"fail: ps {e}"
     t0 = time.time()
     try:
+        embed = {"model": model, "input": "warm", "keep_alive": keep_alive}
         if "embed" in model:
-            _post(f"{url}/api/embed", {"model": model, "input": "warm", "keep_alive": keep_alive})
+            _post(f"{url}/api/embed", embed)
         else:
-            _post(f"{url}/api/generate", {"model": model, "prompt": "", "keep_alive": keep_alive})
+            try:
+                _post(f"{url}/api/generate", {"model": model, "prompt": "", "keep_alive": keep_alive})
+            except urllib.error.HTTPError as e:          # embedding models without "embed" in the name (bge-m3, ...)
+                if e.code != 400:
+                    raise
+                _post(f"{url}/api/embed", embed)
     except Exception as e:  # noqa: BLE001
         return f"fail: {str(e)[:80]}"
     return "warm" if was_warm else f"loaded in {time.time() - t0:.0f}s"
@@ -78,7 +92,7 @@ def status(placement):
         except Exception as e:  # noqa: BLE001
             rows.append(f"{url}: unreachable ({e})"); continue
         missing = [m for m in models if m not in loaded and f"{m}:latest" not in loaded]
-        unpinned = [m for m, exp in loaded.items() if (m in models or m.replace(":latest", "") in models) and exp and not exp.startswith(PINNED_YEAR)]
+        unpinned = [m for m, exp in loaded.items() if (m in models or m.replace(":latest", "") in models) and exp and not pinned(exp)]
         extra = [m for m in loaded if m not in models and m.replace(":latest", "") not in models]
         rows.append(f"{url}: loaded={sorted(loaded)} missing={missing} unpinned={unpinned} extra={extra}")
     return rows

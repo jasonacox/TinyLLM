@@ -5,7 +5,7 @@ load on every turn.
 
 | Tool | What it does |
 |------|--------------|
-| `tinyrouter.py` | OpenAI-compatible front door (`/v1/chat/completions`, `/v1/models`). Pools of backends; health-checked; prefers backends where the model is **resident** (Ollama `/api/ps`); least-loaded within that; fails over on error/timeout; per-backend inflight cap; streaming passthrough. |
+| `tinyrouter.py` | OpenAI-compatible front door (`/v1/chat/completions`, `/v1/embeddings`, `/v1/models`). Pools of backends; health-checked; prefers backends where the model is **resident** (Ollama `/api/ps`); least-loaded within that; fails over on an error, a timeout, a missing model (404) or a busy server (429); per-backend inflight cap; streaming passthrough. |
 | `warm.py` | Reads a placement (which models live on which Ollama server) and re-asserts `keep_alive=-1` for each — loads cold ones, pins warm ones. Run from cron every 10 minutes. `--status` shows loaded / missing / unpinned per server. |
 
 ## The problem these solve
@@ -41,15 +41,30 @@ Point the chatbot at the router: `OPENAI_API_BASE=http://<router>:8000/v1 LLM_MO
 > `HOST=0.0.0.0 python3 router/tinyrouter.py` and keep it behind your LAN/firewall. It never forwards the client's
 > `Authorization` header to backends.
 
-Optional `keep_alive:` (top level of `router.yaml`, e.g. `-1` or `30m`) is injected into every request sent to a
-`kind: ollama` backend, so whatever the router routes to stays resident; a client-supplied `keep_alive` wins, and
-`kind: openai` backends never receive it. Omit it to leave Ollama's own default alone.
-
-Cron (every 10 minutes keeps the placement true across Ollama restarts):
+Cron (every 10 minutes keeps the placement true across Ollama restarts). `warm.py` needs PyYAML, so run it
+with an interpreter that has `router/requirements.txt` installed — the system `python3` often does not:
 
 ```
-*/10 * * * * /usr/bin/python3 /path/to/TinyLLM/router/warm.py >> /var/log/tinyllm-warm.log 2>&1
+*/10 * * * * /path/to/venv/bin/python3 /path/to/TinyLLM/router/warm.py >> /var/log/tinyllm-warm.log 2>&1
 ```
+
+## Router options
+
+Top level of `router.yaml`, all optional:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `health_interval` | `15` | Seconds between health sweeps. A `kind: ollama` backend is healthy only if `/api/tags` lists its model. |
+| `request_timeout` | `120` | Seconds allowed per backend attempt. |
+| `queue_timeout` | `0` | When every healthy backend for a request is at its `max_inflight`, wait up to this many seconds for a slot before answering 503. `0` fails fast. A failover never waits. |
+| `keep_alive` | unset | e.g. `-1` or `30m`. On each health sweep the router re-pins models that are **already resident** on `kind: ollama` backends with a native `/api/generate` (or `/api/embed` for embedding models). It is not added to the requests the router forwards: Ollama's `/v1` endpoint ignores a body `keep_alive`. A cold model is never loaded this way, and `kind: openai` backends are never pinned. Use `warm.py` to load a placement. |
+
+A backend listed in more than one pool (same `url` and `model`) is one backend: its `max_inflight` is counted
+once across those pools, and the first listing's `max_inflight` applies.
+
+**Reload without a restart:** `kill -HUP <router pid>` re-reads `router.yaml`. Backends that stay keep their
+live state, new ones are health-checked straight away, removed ones finish their in-flight requests. A config
+that fails to load is logged and ignored. Not available on Windows.
 
 ## Per-server Ollama settings
 
@@ -79,9 +94,14 @@ prefill).
 ## Endpoints
 
 - `POST /v1/chat/completions` — OpenAI format; `model` is a pool name or an exact model. Streams if `stream: true`.
+- `POST /v1/embeddings` — same pool, residency and failover routing, for embedding models. Never streams.
 - `GET /v1/models` — pools and models with `resident` / `healthy` flags, so pickers can prefer warm ones.
 - `GET /health` — `{ok, backends, healthy, resident}`.
 - `GET /pools` — full per-backend state (inflight, latency EMA, last error).
+- `GET /metrics` — the same per-backend state in Prometheus text format (`tinyrouter_backend_*`).
+
+A body that is not a JSON object gets a 400. If every backend refuses a request with 404 or 429, the client
+gets that reply; if they all fail any other way, a 503.
 
 ## Tests
 

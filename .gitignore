@@ -183,3 +183,5 @@ images/output.png
 agents/moviebot.db
 agents/message.txt
 chatbot/localtest.sh
+router/router.yaml
+router/placement.yaml

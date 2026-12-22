@@ -7,10 +7,14 @@ import pytest
 
 
 class FakeOllama:
-    def __init__(self, models=("llama3:8b", "llama3.2:3b"), loaded=("llama3:8b",), fail=False, slow=0.0, reply="pong", slow_get=0.0, fail_stream=False, bad_json=False):
+    def __init__(self, models=("llama3:8b", "llama3.2:3b"), loaded=("llama3:8b",), fail=False, slow=0.0, reply="pong", slow_get=0.0, fail_stream=False, bad_json=False,
+                 chat_status=0, truncate_stream=False, embed_only=()):
         self.models, self.loaded, self.fail, self.slow, self.reply = list(models), set(loaded), fail, slow, reply
         self.slow_get, self.fail_stream = slow_get, fail_stream    # delay GETs (/api/ps); 500 only on stream requests
         self.bad_json = bad_json                                   # 200 with an HTML body on non-stream chat
+        self.chat_status = chat_status                             # answer chat (plain + stream) with this HTTP status
+        self.truncate_stream = truncate_stream                     # 200 on stream, then hang up before the first chunk
+        self.embed_only = set(embed_only)                          # models that reject /api/generate, like Ollama does
         self.calls = []
         self.lock = threading.Lock()
         srv = self
@@ -32,12 +36,19 @@ class FakeOllama:
                 with srv.lock: srv.calls.append(("POST", self.path, body))
                 if srv.fail: return self._send(500, {"error": "down"})
                 time.sleep(srv.slow)
+                if self.path == "/api/generate" and body.get("model") in srv.embed_only:
+                    return self._send(400, {"error": "does not support generate"})
                 if self.path in ("/api/generate", "/api/embed"):
                     srv.loaded.add(body.get("model")); return self._send(200, {"done": True})
                 if self.path == "/v1/embeddings":
                     srv.loaded.add(body.get("model"))
                     return self._send(200, {"object": "list", "model": body.get("model"),
                                             "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}]})
+                if self.path == "/v1/chat/completions" and srv.chat_status:
+                    return self._send(srv.chat_status, {"error": f"status {srv.chat_status}"})
+                if self.path == "/v1/chat/completions" and body.get("stream") and srv.truncate_stream:
+                    self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", "100"); self.end_headers(); return
                 if self.path == "/v1/chat/completions":
                     srv.loaded.add(body.get("model"))
                     if body.get("stream"):

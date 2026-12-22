@@ -9,7 +9,8 @@ Ollama/vLLM/llama.cpp server. The router keeps a *pool* per model class and, for
   2. prefers backends where the requested model is RESIDENT (Ollama /api/ps) — a resident model
      answers immediately, a cold one costs a load of seconds to a minute,
   3. among those, picks the least-loaded by (inflight+1) × recent latency,
-  4. fails over to the next backend if the chosen one errors or times out.
+  4. fails over to the next backend if the chosen one errors, times out, lacks the model (404)
+     or is busy (429).
 
 Why: on a multi-node home setup the slow part of a chat turn is usually not generation but a
 model (re)load — Ollama unloads idle models after 5 minutes by default, and a naive client that
@@ -28,7 +29,8 @@ Config (router.yaml):
         - {url: http://192.168.1.7:11434,  model: llama3.2:3b, kind: ollama}
     health_interval: 15        # seconds between health sweeps
     request_timeout: 120       # seconds per backend attempt
-    keep_alive: -1             # optional: injected into requests to kind=ollama backends (unless the client set one)
+    queue_timeout: 0           # optional: seconds to wait for a free slot before answering 503
+    keep_alive: -1             # optional: re-pin RESIDENT kind=ollama models on each health sweep
 
 A request may name a pool ("chat") or an exact model ("llama3:8b"); exact names route to every
 pool backend serving that model. Only models in the config are reachable through the router.
@@ -47,7 +49,7 @@ from typing import Optional
 import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 
 log = logging.getLogger("tinyrouter")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -57,8 +59,9 @@ CONFIG_PATH = os.environ.get("ROUTER_CONFIG", os.path.join(os.path.dirname(os.pa
 
 def _model_key(name: str) -> str:
     """Ollama treats a bare model name as its :latest tag ("llama3" == "llama3:latest"). Match on a
-    normalized key so a loaded "qwen3:latest" does not falsely mark "qwen3:8b" / "qwen3:32b" resident."""
-    return name if ":" in name else f"{name}:latest"
+    normalized key so a loaded "qwen3:latest" does not falsely mark "qwen3:8b" / "qwen3:32b" resident.
+    Only the last path component can carry a tag: the colon in "registry:5000/team/qwen3" is a port."""
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
 
 
 class Backend:
@@ -101,9 +104,11 @@ class Backend:
 def load_config(path: str = CONFIG_PATH) -> dict:
     with open(path) as f:
         cfg = yaml.safe_load(f) or {}
-    pools = {}
-    for name, items in (cfg.get("pools") or {}).items():
-        pools[name] = [Backend(b["url"], b["model"], b.get("kind", "ollama"), b.get("max_inflight", 8)) for b in items]
+    pools, shared = {}, {}                    # one Backend per url+model, however many pools list it, so its
+    for name, items in (cfg.get("pools") or {}).items():       # inflight cap is counted once (first listing wins)
+        pools[name] = [shared.setdefault((b["url"].rstrip("/"), b["model"]),
+                                         Backend(b["url"], b["model"], b.get("kind", "ollama"), b.get("max_inflight", 8)))
+                       for b in items]
     if not pools:
         raise ValueError(f"{path}: no pools defined")
     return {"pools": pools, "health_interval": float(cfg.get("health_interval", 15)),
@@ -136,14 +141,18 @@ def _ka(keep_alive):
 
 
 async def check_backend(client: httpx.AsyncClient, b: Backend, keep_alive=None):
-    """Health + residency. Ollama: /api/tags must answer and /api/ps tells what is loaded. Others: /v1/models.
-    When keep_alive is set, re-pin already-resident Ollama models with a native empty generate — Ollama's
-    OpenAI /v1 endpoint ignores a body keep_alive, so per-request injection there is a no-op. We only pin what
-    is already loaded (never force-load a cold model during a health check)."""
+    """Health + residency. Ollama: /api/tags must list the model and /api/ps tells what is loaded. Others:
+    /v1/models must answer (their model ids are often file paths, so a missing model is caught by the 404
+    failover in _proxy instead). When keep_alive is set, re-pin already-resident Ollama models with a native
+    empty generate — Ollama's OpenAI /v1 endpoint ignores a body keep_alive, so per-request injection there is
+    a no-op. We only pin what is already loaded (never force-load a cold model during a health check)."""
     try:
         if b.kind == "ollama":
             r = await client.get(f"{b.url}/api/tags", timeout=5)
             r.raise_for_status()
+            pulled = {_model_key(m.get("name") or m.get("model") or "") for m in r.json().get("models", [])}
+            if _model_key(b.model) not in pulled:
+                raise LookupError(f"model '{b.model}' is not on this server")
             ps = await client.get(f"{b.url}/api/ps", timeout=5)
             names = (m.get("name") or m.get("model") for m in ps.json().get("models", [])) if ps.status_code == 200 else ()
             loaded = {_model_key(n) for n in names if n}
@@ -161,15 +170,20 @@ async def check_backend(client: httpx.AsyncClient, b: Backend, keep_alive=None):
         b.last_error = f"{type(e).__name__}: {e}"
         return
     if b.kind == "ollama" and keep_alive is not None and b.resident:
+        pin = {"model": b.model, "keep_alive": _ka(keep_alive)}
         try:
-            await client.post(f"{b.url}/api/generate", json={"model": b.model, "prompt": "", "keep_alive": _ka(keep_alive)}, timeout=30)
+            r = await client.post(f"{b.url}/api/generate", json=dict(pin, prompt=""), timeout=30)
+            if r.status_code == 400:                       # embedding-only models reject generate
+                r = await client.post(f"{b.url}/api/embed", json=dict(pin, input="warm"), timeout=30)
+            if r.status_code >= 400:
+                log.warning("keep_alive pin of %s on %s failed: HTTP %s", b.model, b.url, r.status_code)
         except Exception as e:  # noqa: BLE001 — best-effort pin; a pin failure never fails the health check
-            log.debug("keep_alive pin on %s failed: %s", b.url, e)
+            log.warning("keep_alive pin of %s on %s failed: %s", b.model, b.url, e)
 
 
 async def _sweep(client, state):
-    await asyncio.gather(*(check_backend(client, b, state.get("keep_alive"))
-                           for bs in state["pools"].values() for b in bs))
+    unique = {id(b): b for bs in state["pools"].values() for b in bs}      # a backend may sit in several pools
+    await asyncio.gather(*(check_backend(client, b, state.get("keep_alive")) for b in unique.values()))
 
 
 async def _sweep_new(backends: list, keep_alive=None):
@@ -205,7 +219,7 @@ def reload_config():
             if prev:                                       # reuse the live object so inflight accounting stays correct
                 prev.max_inflight, prev.kind = b.max_inflight, b.kind
                 bs[i] = prev
-            else:
+            elif b not in added:
                 added.append(b)
     for k in ("pools", "health_interval", "request_timeout", "queue_timeout", "keep_alive"):
         STATE[k] = new[k]
@@ -288,68 +302,93 @@ async def _acquire(backends: list, exact: Optional[str], tried: list) -> Optiona
         await asyncio.sleep(0.05)
 
 
+RETRY_STATUS = (404, 429)      # model not on this backend / backend busy: another backend may still answer
+
+
+def _failed(b: Backend, t0: float, why: str, unhealthy: bool = True):
+    """Record a failed attempt. 404/429 pass unhealthy=False: the server is up, just not for this request."""
+    b.errors += 1
+    b.last_error = why
+    if unhealthy:
+        b.observe(time.time() - t0, ok=False)
+    log.warning("backend %s -> %s, failing over", b.url, why)
+
+
 async def _proxy(path: str, body: dict, requested: str, allow_stream: bool):
     """Route one OpenAI-style POST (chat or embeddings) to the best backend in the pool, failing over to the
-    next on a 5xx or connection error. `path` is the backend path; streaming applies only to chat."""
+    next on a 5xx, 404, 429 or connection error. Latency and residency are updated only by a 2xx. If no backend
+    answers and one said 404/429, the client gets that reply instead of a 503. `path` is the backend path;
+    streaming applies only to chat."""
     backends, exact = resolve(STATE["pools"], requested)
     if not backends:
         raise HTTPException(404, f"unknown model or pool '{requested}' — see /v1/models")
-    tried = []
+    tried, last = [], None
     while len(tried) < len(backends):
         b = await _acquire(backends, exact, tried)
         if b is None:
             break
         tried.append(b)
         payload = dict(body, model=b.model)
+        stream = allow_stream and bool(payload.get("stream"))
         b.inflight += 1
         b.requests += 1
         t0 = time.time()
+        handed_off = False                                 # True once a _Stream owns the inflight slot
         try:
-            if allow_stream and payload.get("stream"):
+            if stream:
                 resp = await _stream(b, payload, t0, path)
-                if resp is None:                               # 5xx on connect: already cleaned up, try the next one
-                    b.errors += 1
+            else:
+                async with httpx.AsyncClient(timeout=STATE["request_timeout"]) as client:
+                    r = await client.post(f"{b.url}{path}", json=payload)
+                resp = Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+            status = resp.status_code
+            if status >= 500 or status in RETRY_STATUS:
+                _failed(b, t0, f"HTTP {status}" + (" on stream" if stream else ""), unhealthy=status >= 500)
+                if status == 404:
+                    b.resident = False
+                if status < 500:
+                    last = resp
+                continue
+            if not stream and status < 300:
+                try:
+                    json.loads(r.content)
+                except ValueError:                             # proxy error page, truncated reply: fail over
+                    _failed(b, t0, f"HTTP {status} with non-JSON body")
                     continue
-                return resp
-            async with httpx.AsyncClient(timeout=STATE["request_timeout"]) as client:
-                r = await client.post(f"{b.url}{path}", json=payload)
-            b.inflight -= 1
-            if r.status_code >= 500:
-                b.errors += 1
-                b.observe(time.time() - t0, ok=False)
-                b.last_error = f"HTTP {r.status_code}"
-                log.warning("backend %s -> HTTP %s, failing over", b.url, r.status_code)
-                continue
-            try:
-                data = r.json()
-            except ValueError:                                 # non-JSON body (proxy error page, truncated reply): fail over
-                b.errors += 1
-                b.observe(time.time() - t0, ok=False)
-                b.last_error = f"HTTP {r.status_code} with non-JSON body"
-                log.warning("backend %s -> HTTP %s with non-JSON body, failing over", b.url, r.status_code)
-                continue
-            b.observe(time.time() - t0, ok=True)
-            b.resident = True                                  # it just answered; it is loaded now
-            return JSONResponse(data, status_code=r.status_code)
+                b.observe(time.time() - t0, ok=True)
+                b.resident = True                              # it just answered; it is loaded now
+            handed_off = isinstance(resp, _Stream)
+            return resp
         except (httpx.HTTPError, asyncio.TimeoutError) as e:
-            b.inflight -= 1
-            b.errors += 1
-            b.observe(time.time() - t0, ok=False)
-            b.last_error = f"{type(e).__name__}: {e}"
-            log.warning("backend %s failed (%s), failing over", b.url, b.last_error)
+            _failed(b, t0, f"{type(e).__name__}: {e}")
+        finally:                                               # runs on cancellation too, so a slot never leaks
+            if not handed_off:
+                b.inflight -= 1
+    if last is not None:
+        return last
     raise HTTPException(503, f"no healthy backend answered for '{requested}' (tried {len(tried)})")
+
+
+async def _json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "request body must be valid JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "request body must be a JSON object")
+    return body
 
 
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
-    body = await request.json()
+    body = await _json_object(request)
     return await _proxy("/v1/chat/completions", body, str(body.get("model") or ""), allow_stream=True)
 
 
 @app.post("/v1/embeddings")
 async def embeddings(request: Request):
     """Same pool/resident/failover routing as chat, for embedding models (RAG). Never streams."""
-    body = await request.json()
+    body = await _json_object(request)
     return await _proxy("/v1/embeddings", body, str(body.get("model") or ""), allow_stream=False)
 
 
@@ -362,7 +401,7 @@ async def metrics():
         "tinyrouter_backend_inflight": ("gauge", "in-flight requests on the backend", lambda b: b.inflight),
         "tinyrouter_backend_latency_seconds": ("gauge", "EMA of seconds per request", lambda b: round(b.latency, 3)),
         "tinyrouter_backend_requests_total": ("counter", "requests routed to the backend", lambda b: b.requests),
-        "tinyrouter_backend_errors_total": ("counter", "requests to the backend that errored or 5xx'd", lambda b: b.errors),
+        "tinyrouter_backend_errors_total": ("counter", "requests to the backend that errored, 5xx'd or were retried elsewhere (404/429)", lambda b: b.errors),
     }
     out = []
     for metric, (mtype, help_, fn) in series.items():
@@ -375,38 +414,67 @@ async def metrics():
     return PlainTextResponse("\n".join(out) + "\n")
 
 
-async def _stream(b: Backend, payload: dict, t0: float, path: str = "/v1/chat/completions") -> Optional[StreamingResponse]:
-    """Open a streaming request to `b`. Returns the StreamingResponse, or None if the backend answered 5xx
-    (response closed, inflight released, failure recorded) so _proxy() can fail over. Connection errors are
-    re-raised as httpx errors after cleanup; _proxy()'s except releases inflight for those."""
+class _Stream(StreamingResponse):
+    """A streaming reply that owns its backend's inflight slot and releases it when the response ends. The
+    release cannot live in the body generator: if the client leaves before the generator is first iterated,
+    a generator's `finally` never runs and the slot would be held forever."""
+
+    def __init__(self, content, release, **kw):
+        super().__init__(content, **kw)
+        self._release = release
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._release()
+
+
+async def _stream(b: Backend, payload: dict, t0: float, path: str = "/v1/chat/completions") -> Response:
+    """Open a streaming request to `b`. A 5xx/404/429 comes back as a plain Response (body read, connection
+    closed) for _proxy() to fail over on. Otherwise the first chunk is read here, before anything is sent
+    downstream, so a backend that answers 200 and then dies can still be failed over; the result is a _Stream
+    that owns the inflight slot. Errors are re-raised after cleanup and _proxy() releases the slot."""
     client = httpx.AsyncClient(timeout=STATE["request_timeout"])
     try:
-        req = client.build_request("POST", f"{b.url}{path}", json=payload)
-        resp = await client.send(req, stream=True)
+        resp = await client.send(client.build_request("POST", f"{b.url}{path}", json=payload), stream=True)
+        if resp.status_code >= 500 or resp.status_code in RETRY_STATUS:
+            reply = Response(await resp.aread(), resp.status_code, media_type=resp.headers.get("content-type"))
+            await client.aclose()
+            return reply
+        chunks = resp.aiter_bytes()
+        try:
+            first = await chunks.__anext__()
+        except StopAsyncIteration:
+            first = b""
     except BaseException:
         await client.aclose()
         raise
-    if resp.status_code >= 500:
-        await resp.aclose(); await client.aclose()
-        b.inflight -= 1
-        b.observe(time.time() - t0, ok=False)
-        b.last_error = f"HTTP {resp.status_code} on stream"
-        log.warning("backend %s -> HTTP %s on stream, failing over", b.url, resp.status_code)
-        return None
+    released = False
+
+    async def release():
+        nonlocal released
+        if released:
+            return
+        released = True
+        b.inflight -= 1                                    # before any await: must happen even if we are cancelled
+        await resp.aclose()
+        await client.aclose()
 
     async def gen():
         try:
-            async for chunk in resp.aiter_bytes():
+            if first:
+                yield first
+            async for chunk in chunks:
                 yield chunk
-            b.observe(time.time() - t0, ok=True); b.resident = True
+            if resp.status_code < 300:                     # a 4xx reply is not a successful inference
+                b.observe(time.time() - t0, ok=True)
+                b.resident = True
         except Exception:  # noqa: BLE001
             b.observe(time.time() - t0, ok=False)
             raise
-        finally:
-            b.inflight -= 1
-            await resp.aclose(); await client.aclose()
-    return StreamingResponse(gen(), status_code=resp.status_code,
-                             media_type=resp.headers.get("content-type", "text/event-stream"))
+    return _Stream(gen(), release, status_code=resp.status_code,
+                   media_type=resp.headers.get("content-type", "text/event-stream"))
 
 
 if __name__ == "__main__":
