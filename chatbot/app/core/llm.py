@@ -52,7 +52,7 @@ async def test_model() -> bool:
             llm = openai.OpenAI(api_key=API_KEY, base_url=API_BASE, timeout=30)
 
             try:
-                models = llm.models.list()
+                models = await asyncio.to_thread(llm.models.list)
                 if len(models.data) == 0:
                     log("LLM: No models available - proceeding.")
             except Exception as erro:
@@ -67,7 +67,7 @@ async def test_model() -> bool:
                     MYMODEL = model_list[0]
 
             log(f"LLM: Using model: {MYMODEL}")
-            llm.chat.completions.create(
+            await asyncio.to_thread(llm.chat.completions.create,
                 model=MYMODEL,
                 stream=False,
                 temperature=TEMPERATURE,
@@ -240,7 +240,7 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
             if not llm_stream:
                 llm_stream = openai.OpenAI(api_key=API_KEY, base_url=API_BASE, timeout=30)
 
-            response = llm_stream.chat.completions.create(
+            response = await asyncio.to_thread(llm_stream.chat.completions.create,     # blocking request: keep it off the event loop
                 model=client[sid]["model"],
                 stream=True,
                 temperature=TEMPERATURE,
