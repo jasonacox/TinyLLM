@@ -73,7 +73,7 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `LITELLM_KEY`           |                                          | LiteLLM Secret Key (optional) |
 | `PORT`                  | 5000                                     | Port for chatbot server |
 | `MAXCLIENTS`            | 1000                                     | Max concurrent clients |
-| `TOKEN`                 | secret                                   | Admin token for TinyLLM |
+| `TOKEN`                 | secret                                   | Admin token for TinyLLM (`/alert`). When changed from the default it is also required to save prompts |
 | `MAXTOKENS`             | 0                                        | Max tokens to send to LLM for RAG |
 | `AGENT_NAME`            |                                          | Name of your bot |
 | `ONESHOT`               | false                                    | Enable one-shot mode |
@@ -85,7 +85,7 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `INTENT_ROUTER_LLM`     |                                          | Optional separate LLM for intent routing (uses LLM_MODEL if not set) |
 | `MAX_IMAGES`            | 1                                        | Max images to keep in context |
 | `PROMPT_FILE`           | .tinyllm/prompts.json                    | File to store system prompts |
-| `PROMPT_RO`             | false                                    | Enable read-only prompts |
+| `PROMPT_RO`             | false                                    | Enable read-only prompts (nobody can save prompts) |
 | `SEARXNG`               | http://localhost:8080                    | SearxNG URL for web search |
 | `WEB_SEARCH`            | false                                    | Enable web search for all queries |
 | `IMAGE_PROVIDER`        | swarmui                                  | Image generation provider (swarmui or openai) |
@@ -115,6 +115,15 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive). For more details, see the comments in `chatbot/app/core/config.py`.
+
+#### Protecting the Prompt Settings
+
+The settings dialog saves the system prompts for **all** users through `POST /saveprompts`. With the default `TOKEN` that route is open to anyone who can reach the chatbot port (a warning is logged at startup). To restrict it, either:
+
+* Set `TOKEN` to a value of your own. Saving prompts then requires it (`"token"` in the JSON body, as with `/alert`) and the settings dialog asks for it on the first save. Use a long random value - attempts are not rate limited.
+* Set `PROMPT_RO=true` to make the prompts read-only for everyone.
+
+Prompt values are limited to 65536 characters, `LLM_temperature` to 0-2 and `LLM_max_tokens` to 0-10000000; anything else is rejected with HTTP 400 and nothing is saved.
 
 ### Method 1: Docker Compose
 
