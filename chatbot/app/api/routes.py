@@ -53,6 +53,7 @@ from app.core.config import (log, debug, stats, VERSION, API_KEY, API_BASE, LITE
                         OPENAI_IMAGE_QUALITY, OPENAI_IMAGE_STYLE, baseprompt, REPEAT_WINDOW, REPEAT_COUNT)
 from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
+from app.rag import acl as rag_acl
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
 from app.image import create_image_generator
@@ -518,6 +519,7 @@ async def is_repeating_exact(text: str, session_id=None) -> bool:
 @sio.on('connect')
 async def handle_connect(session_id, env): # pylint: disable=unused-argument
     debug(f"Client connected: {session_id}")
+    rag_acl.connect(session_id, env)  # RAG_ACL: remember who is asking (no-op when off)
 
     # Convert each character to its hex representation
     def string_to_hex(input_string):
@@ -704,6 +706,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
 @sio.on('disconnect')
 async def handle_disconnect(session_id):
     debug(f"Client disconnected: {session_id}")
+    rag_acl.disconnect(session_id)
     # Remove client
     if session_id in client:
         # shutdown thread
@@ -936,6 +939,10 @@ async def handle_rag_command(session_id, p):
     elif parts and parts[0] == "list":
         # List available libraries
         array_of_libraries = rag_documents.all_collections()
+        if rag_acl.enabled():
+            # Only libraries holding something this caller may see
+            array_of_libraries = await asyncio.to_thread(rag_acl.visible_libraries, rag_documents,
+                                                         array_of_libraries, rag_acl.caller(session_id))
         # convert array into string
         mes = f'[Available Libraries: {", ".join(array_of_libraries)}]'
         await sio.emit('update', {'update': mes, 'voice': 'user'}, room=session_id)
@@ -962,7 +969,7 @@ async def handle_rag_command(session_id, p):
             debug(f"Pulling {number} entries from {library} with prompt {prompt}")
             if not ONESHOT:
                 await sio.emit('update', {'update': '%s [RAG Command Running...]' % p, 'voice': 'user'}, room=session_id)
-            results, references = query_index(prompt, library, number)
+            results, references = query_index(prompt, library, number, rag_acl.caller(session_id))
             if results:
                 context_str = ""
                 client[session_id]["visible"] = False
