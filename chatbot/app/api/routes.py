@@ -57,6 +57,7 @@ from app.core.llm import (client, get_models, get_models_detail, warm_model_back
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
 from app.image import create_image_generator
 from app.document import generate_document_from_response, get_document_generator
+from app.core import audit
 
 # Ensure pillow_heif is properly registered with PIL
 pillow_heif.register_heif_opener()
@@ -72,6 +73,7 @@ limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
+audit.install(app, client)   # opt-in audit log - does nothing unless AUDIT_LOG is set
 
 # Maximum file size (10MB)
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -274,6 +276,7 @@ async def get_prompts():
 async def update_prompts(data: dict):
     global prompts, baseprompt, sio, TEMPERATURE, MAXTOKENS, AGENTNAME
     if PROMPT_RO:
+        audit.event("prompts.save", outcome="denied")
         return ({"Result": "Prompts are read-only"})
     oldbaseprompt = prompts["baseprompt"]
     oldagentname = prompts["agentname"]
@@ -282,6 +285,7 @@ async def update_prompts(data: dict):
     for key in data:
         prompts[key] = data[key]
     save_prompts()
+    audit.event("prompts.save", outcome="ok", keys=",".join(map(str, data)))
     if oldbaseprompt != prompts["baseprompt"] or oldagentname != prompts["agentname"]:
         # Update baseprompt
         AGENTNAME = prompts["agentname"]
@@ -304,6 +308,7 @@ async def update_prompts(data: dict):
 async def reset_prompts_route():
     # Send the user the default prompts
     global default_prompts
+    audit.event("prompts.reset")
     return (default_prompts)
 
 # Return the current version and LLM model
@@ -322,10 +327,12 @@ async def alert(data: dict):
     # Make sure TOKEN is set and matches
     if "token" in data and "message" in data and data["token"] == TOKEN:
         debug(f"Received alert: {data}")
+        audit.event("alert", outcome="ok", chars=len(str(data["message"])))
         await sio.emit('update', {'update': data["message"], 'voice': 'user'})
         return ({'status': 'Alert sent'})
     else:
         log(f"Alert: Invalid token or missing message: {data}")
+        audit.event("alert", outcome="denied")
         return ({'status': 'Invalid Token or missing message'})
 
 # Return list of available models
@@ -349,6 +356,7 @@ async def upload_file(request: Request, file: UploadFile = File(...), session_id
 
     # Check file size
     content = await file.read()
+    audit.event("upload", session=session_id, file=file_name, size=len(content), outcome="too_large" if len(content) > MAX_FILE_SIZE else "received")
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large. Maximum size is 10MB")
 
@@ -410,6 +418,7 @@ async def handle_document_generation(session_id: str, llm_response: str):
             doc_request, 
             client[session_id]["model"]
         )
+        audit.event("tool", session_id, tool="document", format=doc_request["type"], outcome="ok" if file_path else "error")
         
         if file_path:
             await sio.emit('update', {
@@ -449,6 +458,7 @@ async def download_document(filename: str):
     safe_name = os.path.basename(filename)
     if safe_name != filename or safe_name in ("", ".", ".."):
         debug(f"Invalid filename (path traversal attempt): {filename} -> {safe_name}")
+        audit.event("download", file=filename, outcome="invalid")
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     # 2) Enforce allowed extensions
@@ -477,10 +487,12 @@ async def download_document(filename: str):
     # 4) Serve file if present
     if os.path.exists(abs_file_path) and os.path.isfile(abs_file_path):
         debug(f"Serving file: {abs_file_path}")
+        audit.event("download", file=safe_name, outcome="ok")
         return FileResponse(abs_file_path, filename=safe_name)
 
     # 5) Not found
     debug(f"File not found: {abs_file_path}")
+    audit.event("download", file=safe_name, outcome="not_found")
     if os.path.exists(base_dir):
         try:
             debug(f"Directory contents: {os.listdir(base_dir)}")
@@ -518,6 +530,7 @@ async def is_repeating_exact(text: str, session_id=None) -> bool:
 @sio.on('connect')
 async def handle_connect(session_id, env): # pylint: disable=unused-argument
     debug(f"Client connected: {session_id}")
+    audit.connect(session_id, env)
 
     # Convert each character to its hex representation
     def string_to_hex(input_string):
@@ -619,6 +632,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         await sio.emit('update', {'update':
                                                   f"TinyLLM Chatbot {VERSION} - {client[session_id]['model']} - Tokens: {tokens} - TPS: {tokens/(time.time()-stime):.1f}",
                                                   'voice': 'footer', 'model': client[session_id]['model']},room=session_id)
+                        audit.event("response", session_id, text=completion_text, tokens=tokens, duration_ms=int((time.time() - stime) * 1000))
                         # Check for link injection
                         if client[session_id]["links"]:
                             await sio.emit('update', {'update': json.dumps(client[session_id]["links"]), 'voice': 'links'},room=session_id)
@@ -645,6 +659,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                     except Exception as erro:
                         # Unable to process prompt, give error
                         log(f"ERROR {erro}")
+                        audit.event("error", session_id, error=erro)
                         await sio.emit('update', {'update': 'An error occurred - unable to complete.', 'voice': 'ai'},room=session_id)
                         # Reset context
                         client[session_id]["context"] = base_prompt()
@@ -704,6 +719,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
 @sio.on('disconnect')
 async def handle_disconnect(session_id):
     debug(f"Client disconnected: {session_id}")
+    audit.disconnect(session_id)
     # Remove client
     if session_id in client:
         # shutdown thread
@@ -725,11 +741,13 @@ async def change_model(session_id, model):
             list_of_models = get_models()
             if model not in list_of_models:
                 log(f"Requested invalid model {model}")
+                audit.event("model.change", session_id, requested=model, outcome="rejected")
                 if len(client[session_id]["context"]) > 2:
                     await sio.emit('update', {'update': f"Model not found: {model}", 'voice': 'user'}, room=session_id)
                 return
             debug(f"Changing model for {session_id} to {model}")
             client[session_id]["model"] = model
+            audit.event("model.change", session_id, previous=current_model, outcome="ok")
             warm_model_background(model)            # pin resident when KEEP_ALIVE is set; fire-and-forget, off the loop
         # Update footer
         await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {model}", 'voice': 'footer',
@@ -754,6 +772,7 @@ async def handle_message(session_id, data):
         await handle_invalid_session(session_id)
         return
     p = data["prompt"]
+    audit.event("prompt", session_id, text=p)
     client[session_id]["visible"] = data["show"]
     # Did we get a start command? Use greeting prompt.
     if p == "{start}":
@@ -809,6 +828,7 @@ async def handle_url_prompt(session_id, p):
     client[session_id]["remember"] = True
     await sio.emit('update', {'update': '%s [Reading...]' % url, 'voice': 'user'}, room=session_id)
     website_text = await extract_text_from_url(url)
+    audit.event("tool", session_id, tool="url", url=url, outcome="ok" if website_text else "error")
     if website_text:
         debug(f"* Reading {len(website_text)} bytes {url}")
         url_encoded = requests.utils.quote(url)
@@ -892,6 +912,7 @@ async def fetch_news(session_id, p):
     topic = p[5:].strip() or "none"
     await sio.emit('update', {'update': '%s [Fetching News]' % p, 'voice': 'user'}, room=session_id)
     context_str, links = await get_news(topic, 25)
+    audit.event("tool", session_id, tool="news")
     debug(f"News Raw Context = {context_str}")
     client[session_id]["visible"] = False
     client[session_id]["remember"] = True
@@ -963,6 +984,7 @@ async def handle_rag_command(session_id, p):
             if not ONESHOT:
                 await sio.emit('update', {'update': '%s [RAG Command Running...]' % p, 'voice': 'user'}, room=session_id)
             results, references = query_index(prompt, library, number)
+            audit.event("tool", session_id, tool="rag", library=library, results=number, outcome="ok" if results else "error")
             if results:
                 context_str = ""
                 client[session_id]["visible"] = False
@@ -1035,6 +1057,7 @@ async def handle_model_command(session_id, p):
     if args in model_list and args != current_model:
         debug(f"Changing model to {args}")
         client[session_id]["model"] = args
+        audit.event("model.change", session_id, previous=current_model, outcome="ok")
         warm_model_background(args)             # fire-and-forget, never blocks the loop
         await sio.emit('update', {'update': f'[Model changed to {args}]', 'voice': 'user'}, room=session_id)
         await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {args}", 'voice': 'footer',
@@ -1054,6 +1077,7 @@ async def handle_model_command(session_id, p):
 
 async def handle_weather_command(session_id, p):
     debug("Weather prompt")
+    audit.event("tool", session_id, tool="weather")
     await sio.emit('update', {'update': '%s [Weather Command Running...]' % p, 'voice': 'user'}, room=session_id)
     location = await ask_llm(expand_prompt(prompts["location"], {"prompt": p}), model=client[session_id]["model"])
     location = ''.join(e for e in location if e.isalnum() or e.isspace())
@@ -1073,6 +1097,7 @@ async def handle_stock_command(session_id, p):
         return
     await sio.emit('update', {'update': '%s [Fetching Stock Price...]' % p, 'voice': 'user'}, room=session_id)
     debug(f"Stock Prompt: {prompt}")
+    audit.event("tool", session_id, tool="stock")
     company = await ask_llm(expand_prompt(prompts["company"], {"prompt": prompt}), model=client[session_id]["model"])
     company = ''.join(e for e in company if e.isalnum() or e.isspace())
     if "none" in company.lower():
@@ -1157,6 +1182,7 @@ async def handle_image_command(session_id, p):
             pass
 
     image_encoded = await current_image_generator.generate(prompt, **gen_kwargs)
+    audit.event("tool", session_id, tool="image", edit=is_edit, outcome="ok" if image_encoded else "error")
     if image_encoded:
         # Handle different response formats - OpenAI returns raw base64, SwarmUI returns data URI
         if "," in image_encoded:
@@ -1449,6 +1475,7 @@ async def handle_search_command(session_id, p, original_prompt=""):
     if original_prompt:
         prompt = original_prompt
     context_str = await search_web(session_id, prompt, max_results) or "[Error searching the web]"
+    audit.event("tool", session_id, tool="search", results=max_results)
     client[session_id]["visible"] = False
     client[session_id]["remember"] = True
     client[session_id]["prompt"] = expand_prompt(prompts["internet_rag"], {"context_str": context_str, "prompt": prompt})
