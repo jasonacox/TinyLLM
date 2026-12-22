@@ -278,6 +278,7 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                     client[sid]["context"] = base_prompt()
                     log(f"Session {sid} - Reset context to base prompt - Now: ~{len(client[sid]['context'])/4} tokens")
             elif "At most" in error_msg and "image" in error_msg:
+                drop_pending_prompt()
                 for turn in reversed(client[sid]["context"]):
                     if "content" in turn and isinstance(turn["content"], list):
                         debug("Too many images - Found last image in context, removing...")
