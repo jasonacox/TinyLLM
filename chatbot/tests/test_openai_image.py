@@ -88,3 +88,33 @@ def test_request_has_no_style_or_response_format(env):
     assert sent["url"] == "https://api.openai.com/v1/images/generations"
     assert sent["body"] == {"model": "gpt-image-2.6-flare", "prompt": "a red circle", "n": 1,
                             "size": "1024x1024", "quality": "auto"}
+
+
+@pytest.mark.parametrize("model, expected", [("dall-e-3", "gpt-image-2.6-flare"), ("dall-e-2", "gpt-image-2.6-flare"),
+                                             ("gpt-image-2.6-sunburst", "gpt-image-2.6-sunburst")])
+def test_dalle_model_kwarg_falls_back(env, model, expected):
+    m = _module()
+    sent = {}
+
+    class FakeResponse:
+        status = 200
+
+        async def json(self):
+            return {"data": [{"b64_json": "aGVsbG8="}]}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        @contextlib.asynccontextmanager
+        async def post(self, url, json=None, **kwargs):
+            sent.update(url=url, body=json)
+            yield FakeResponse()
+
+    env.setattr(m.aiohttp, "ClientSession", FakeSession)
+    g = m.OpenAIImageGenerator(api_key="sk-test")
+    assert asyncio.run(g.generate("a red circle", model=model)) == "aGVsbG8="
+    assert sent["body"]["model"] == expected

@@ -20,8 +20,7 @@ export IMAGE_TIMEOUT=300
 ```bash
 # Use OpenAI for image generation
 export IMAGE_PROVIDER="openai"
-export OPENAI_API_KEY="your-openai-api-key-here"
-export OPENAI_API_BASE="https://api.openai.com/v1"  # Optional, defaults to OpenAI
+export OPENAI_IMAGE_API_KEY="your-openai-api-key-here"
 export OPENAI_IMAGE_MODEL="gpt-image-2.6-flare"  # or "gpt-image-2.6-sunburst" for fine detail
 export OPENAI_IMAGE_SIZE="1024x1024"    # See valid sizes below
 export OPENAI_IMAGE_QUALITY="auto"      # or "low", "medium", "high", "xhigh", "max"
@@ -61,7 +60,7 @@ services:
       - "5001:5000"
     environment:
       - IMAGE_PROVIDER=openai
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_IMAGE_API_KEY=${OPENAI_IMAGE_API_KEY}
       - OPENAI_IMAGE_MODEL=gpt-image-2.6-flare
       - OPENAI_IMAGE_SIZE=1024x1024
       - OPENAI_IMAGE_QUALITY=high

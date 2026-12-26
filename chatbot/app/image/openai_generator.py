@@ -101,22 +101,22 @@ class OpenAIImageGenerator(BaseImageGenerator):
         )
         
         # Validate model, size and quality for the GPT image models
-        if self.model.startswith("dall-e"):
-            log(f"Warning: {self.model} was shut down on 12 May 2026. Using {DEFAULT_MODEL}")
-            self.model = DEFAULT_MODEL
         if style or os.environ.get("OPENAI_IMAGE_STYLE"):
             log("Note: OPENAI_IMAGE_STYLE is ignored; GPT image models take no style, so describe it in the prompt")
-        self.size, self.quality = self._validate(self.size, self.quality)
+        self.model, self.size, self.quality = self._validate(self.model, self.size, self.quality)
 
-    def _validate(self, size, quality):
-        """Return a size and quality the GPT image models accept, logging any fallback."""
+    def _validate(self, model, size, quality):
+        """Return a model, size and quality the GPT image models accept, logging any fallback."""
+        if str(model).startswith("dall-e"):
+            log(f"Warning: {model} was shut down on 12 May 2026. Using {DEFAULT_MODEL}")
+            model = DEFAULT_MODEL
         if not is_valid_size(size):
             log(f"Warning: Size {size} not valid for GPT image models. Using 1024x1024")
             size = "1024x1024"
         if quality not in VALID_QUALITIES:
             log(f"Warning: Quality {quality} not valid for GPT image models (standard and hd were DALL-E only). Using auto")
             quality = "auto"
-        return size, quality
+        return model, size, quality
 
     def get_provider_name(self) -> str:
         """Get the name of the image generation provider."""
@@ -154,7 +154,7 @@ class OpenAIImageGenerator(BaseImageGenerator):
         """
         # Extract parameters from kwargs with defaults
         model = kwargs.get('model', self.model)
-        size, quality = self._validate(kwargs.get('size', self.size), kwargs.get('quality', self.quality))
+        model, size, quality = self._validate(model, kwargs.get('size', self.size), kwargs.get('quality', self.quality))
         n = kwargs.get('n', 1)
         
         # Validate n parameter

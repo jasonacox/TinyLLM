@@ -95,6 +95,7 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `IMAGE_STEPS`           | 20                                       | Steps for SwarmUI image generation |
 | `IMAGE_SEED`            | -1                                       | Seed for SwarmUI image generation |
 | `IMAGE_TIMEOUT`         | 300                                      | Timeout for image generation (seconds) |
+| `OPENAI_IMAGE_API_KEY`  |                                          | OpenAI API key for image generation, required when `IMAGE_PROVIDER` is openai (`OPENAI_API_KEY` is not used for this) |
 | `OPENAI_IMAGE_MODEL`    | gpt-image-2.6-flare                      | OpenAI image model (dall-e-2 and dall-e-3 were shut down on 12 May 2026) |
 | `OPENAI_IMAGE_SIZE`     | 1024x1024                                | OpenAI image size (see [IMAGE_CONFIG.md](IMAGE_CONFIG.md)) |
 | `OPENAI_IMAGE_QUALITY`  | auto                                     | OpenAI image quality (low, medium, high, xhigh, max or auto) |
@@ -280,7 +281,7 @@ export IMAGE_MODEL="OfficialStableDiffusion/sd_xl_base_1.0"
 
 ```bash
 export IMAGE_PROVIDER="openai"
-export OPENAI_API_KEY="your-openai-api-key"
+export OPENAI_IMAGE_API_KEY="your-openai-api-key"
 export OPENAI_IMAGE_MODEL="gpt-image-2.6-flare"
 ```
 

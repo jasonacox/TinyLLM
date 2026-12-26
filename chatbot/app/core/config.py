@@ -92,7 +92,6 @@ OPENAI_IMAGE_API_BASE = os.environ.get("OPENAI_IMAGE_API_BASE", "https://api.ope
 OPENAI_IMAGE_MODEL = os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-2.6-flare")  # OpenAI image model (a GPT image model)
 OPENAI_IMAGE_SIZE = os.environ.get("OPENAI_IMAGE_SIZE", "1024x1024")        # OpenAI image size
 OPENAI_IMAGE_QUALITY = os.environ.get("OPENAI_IMAGE_QUALITY", "auto")       # OpenAI image quality (low, medium, high, xhigh, max or auto)
-OPENAI_IMAGE_STYLE = os.environ.get("OPENAI_IMAGE_STYLE", "")               # Not used: GPT image models take no style
 
 # Repetition Filter Settings
 REPEAT_WINDOW = int(os.environ.get("REPEAT_WINDOW", 200))                   # Window size for repetition detection
