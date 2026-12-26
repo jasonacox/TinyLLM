@@ -49,7 +49,7 @@ def test_openai_generator():
             provider="openai",
             api_key=os.environ.get("OPENAI_API_KEY", "fake-key-for-testing"),  # Use env var or clearly fake key
             api_base="https://api.openai.com/v1",  # Ensure we test against real OpenAI
-            model="dall-e-3",
+            model="gpt-image-2.6-flare",
             size="1024x1024"
         )
         
@@ -77,7 +77,7 @@ def test_local_llm_compatibility():
             provider="openai",
             api_key=os.environ.get("OPENAI_API_KEY", "sk-test-fake-key"),  # Use env var or obviously fake key
             api_base="http://localhost:8000/v1",  # Typical local LLM server
-            model="dall-e-3",
+            model="gpt-image-2.6-flare",
             size="1024x1024"
         )
         
