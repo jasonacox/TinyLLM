@@ -370,7 +370,7 @@ Below are the main environment variables for the Document Manager (Weaviate):
 | `COLLECTIONS`         | all               | Comma separated list of collections allowed |
 | `PORT`                | 8000              | Port for the web server |
 | `COLLECTIONS_ADMIN`   | true              | Allow users to create and delete collections |
-| `URL_BLOCK_PRIVATE`   | true              | Refuse to import URLs on private or local addresses. Set `false` to import from your own network |
+| `URL_BLOCK_PRIVATE`   | true              | Refuse to import URLs on private or local addresses. Set `false` to import from your own network, or if only your proxy can resolve names |
 | `USERNAME`            |                   | Set to require a login. Without it, anyone who can reach the port has full access |
 | `PASSWORD`            |                   | Password for `USERNAME`. Always set your own. Both accept ASCII characters only |
 | `WEAVIATE_HOST`       | localhost         | Weaviate host |

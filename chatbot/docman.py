@@ -212,7 +212,8 @@ def get_title_from_url(url):
     if 'pdf' in content_type:
         pdf_content = BytesIO(response.content)
         pdf = PdfReader(pdf_content)
-        title = pdf.metadata.get('/Title') or pdf.metadata.get('/Subject') or pdf.metadata.get('/Author') or f'PDF Document {url}'
+        info = pdf.metadata or {}
+        title = info.get('/Title') or info.get('/Subject') or info.get('/Author') or f'PDF Document {url}'
         return title
     elif 'html' in content_type:
         soup = BeautifulSoup(response.content, 'html.parser')
@@ -301,9 +302,11 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
     collection = request.cookies.get('collection', collection)
     collection = validate_collection(collection)
     try:
-        documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+        added = documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
     except UrlBlocked as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if not added and filename.startswith("http"):
+        raise HTTPException(status_code=400, detail="Nothing was imported: unable to read the URL.")
     # Delete the temporary file
     if tmp_filename and os.path.exists(tmp_filename):
         os.remove(tmp_filename)

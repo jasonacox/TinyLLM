@@ -889,10 +889,7 @@ def extract_from_url(url, title):
         log(m)
         return None
     # Route extraction based on content type
-    if ";" in response.headers["Content-Type"]:
-        content_type = response.headers["Content-Type"].split(";")[0]
-    else:
-        content_type = response.headers["Content-Type"]
+    content_type = response.headers.get("Content-Type", "").split(";")[0]
     content_handlers = {
         "application/pdf": extract_text_from_pdf,
         "text/plain": extract_text_from_text,

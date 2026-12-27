@@ -47,7 +47,7 @@ def docman(request, monkeypatch, tmp_path):
     """docman for each way UPLOAD_FOLDER can be written."""
     folder = str(tmp_path / "uploads") if request.param == "absolute" else request.param
     module = load_docman(monkeypatch, tmp_path, folder)
-    monkeypatch.setattr(type(module.documents), "add_url", lambda self, *args: module.stored.append(args[2]))
+    monkeypatch.setattr(type(module.documents), "add_url", lambda self, *args: module.stored.append(args[2]) or True)
     return module
 
 

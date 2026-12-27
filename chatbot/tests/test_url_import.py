@@ -15,7 +15,7 @@ fetcher = importlib.import_module("app.rag.fetch")
 
 PUBLIC = ["8.8.8.8", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808"]
 PRIVATE = ["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "0.0.0.0", "255.255.255.255",
-           "::1", "::", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "::7f00:1"]
+           "::1", "::", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "::7f00:1", "fec0::1"]
 NEVER = ["169.254.169.254", "fe80::1", "fe80::1%eth0", "::ffff:169.254.169.254", "2002:a9fe:a9fe::",
          "224.0.0.1", "ff02::1"]
 
@@ -62,7 +62,8 @@ def names(monkeypatch):
     for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
-    answers = {"public.test": ["127.0.0.1"], "internal.test": ["10.0.0.1"], "both.test": ["127.0.0.1", "10.0.0.1"]}
+    answers = {"public.test": ["127.0.0.1"], "internal.test": ["10.0.0.1"], "both.test": ["127.0.0.1", "10.0.0.1"],
+               "fallback.test": ["::1", "127.0.0.1"]}  # the web server does not listen on ::1
     lookups = []
     real = socket.getaddrinfo
 
@@ -80,8 +81,8 @@ def names(monkeypatch):
     allowed = fetcher.address_allowed
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(fetcher, "address_allowed",
-                        lambda a, block_private: a == "127.0.0.1" or allowed(a, block_private))
-    answers["lookups"] = lookups
+                        lambda a, block_private: a in ("127.0.0.1", "::1") or allowed(a, block_private))
+    answers.update(lookups=lookups, allowed=allowed)
     return answers
 
 
@@ -112,6 +113,26 @@ def test_connects_to_the_address_that_was_checked(web, names):
     assert names["lookups"] == ["rebind.test"]
 
 
+def test_next_address_is_used_when_the_first_is_down(web, names):
+    assert fetcher.fetch(f"http://fallback.test:{web.port}/").text == "hello"
+
+
+def test_certificate_is_checked_and_timeout_is_set(names, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(fetcher.HTTPAdapter, "send", lambda self, request, **kwargs: seen.update(kwargs) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        fetcher.fetch("https://public.test/")
+    assert seen["verify"] is True
+    assert seen["timeout"] == fetcher.TIMEOUT
+
+
+@pytest.mark.parametrize("url", ["http://a..b/", f"http://{'a' * 64}.test/", "http://[::1", "http://public.test:99999/"])
+def test_malformed_url_is_a_request_error(web, names, url):
+    for bad in (url, f"http://public.test:{web.port}/to/{url}"):
+        with pytest.raises(requests.RequestException):
+            fetcher.fetch(bad)
+
+
 def test_only_http_and_https(names, tmp_path):
     (tmp_path / "secret.txt").write_text("secret")
     for url in (f"file://{tmp_path}/secret.txt", "ftp://public.test/", "public.test"):
@@ -122,18 +143,25 @@ def test_only_http_and_https(names, tmp_path):
 def test_proxy_is_used_but_not_for_private_addresses(web, names, monkeypatch):
     monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{web.port}")
     assert fetcher.fetch("http://public.test/page").text == "hello"
+    assert len(web.hits) == 1
+    for url in ("http://internal.test/", "http://10.0.0.1/", "http://10.0.0.1./", "http://167772161./",
+                "http://169.254.169.254./", "http://[fec0::1]/", "http://only-the-proxy-knows.test/"):
+        with pytest.raises(fetcher.UrlBlocked):
+            fetcher.fetch(url)
+    assert len(web.hits) == 1
+    # Turned off: the proxy decides, except for link-local addresses
+    monkeypatch.setattr(fetcher, "BLOCK_PRIVATE", False)
     assert fetcher.fetch("http://only-the-proxy-knows.test/page").text == "hello"
-    assert len(web.hits) == 2
     with pytest.raises(fetcher.UrlBlocked):
-        fetcher.fetch("http://internal.test/")
-    assert len(web.hits) == 2
+        fetcher.fetch("http://169.254.169.254./")
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:{port}/", "http://localhost:{port}/", "http://2130706433:{port}/",
     "http://0x7f.1:{port}/", "http://[::ffff:127.0.0.1]:{port}/", "http://0.0.0.0:{port}/"])
-def test_document_manager_refuses_private_urls(web, monkeypatch, tmp_path, url):
+def test_document_manager_refuses_private_urls(web, names, monkeypatch, tmp_path, url):
     docman = load_docman(monkeypatch, tmp_path)
+    monkeypatch.setattr(fetcher, "address_allowed", names["allowed"])
     url = url.format(port=web.port)
     page = docman.web.post("/upload", data={"collection": "docs", "url": url})
     assert page.status_code == 400
@@ -143,7 +171,7 @@ def test_document_manager_refuses_private_urls(web, monkeypatch, tmp_path, url):
     assert docman.stored == []
 
 
-def test_document_manager_imports_private_urls_when_allowed(web, monkeypatch, tmp_path):
+def test_document_manager_imports_private_urls_when_allowed(web, names, monkeypatch, tmp_path):
     docman = load_docman(monkeypatch, tmp_path)
     monkeypatch.setattr(fetcher, "BLOCK_PRIVATE", False)
     url = f"http://127.0.0.1:{web.port}/notes.txt"
@@ -158,6 +186,7 @@ def test_document_manager_reports_a_url_it_cannot_fetch(names, monkeypatch, tmp_
     docman = load_docman(monkeypatch, tmp_path)
     page = docman.web.post("/upload", data={"collection": "docs", "url": "http://gone.test/"})
     assert (page.status_code, page.json()["detail"]) == (400, "Unable to fetch the URL.")
+    assert embed(docman, "", "http://gone.test/") == 400  # not a success page
     assert docman.stored == []
 
 

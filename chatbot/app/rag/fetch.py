@@ -3,10 +3,13 @@ Fetch a URL that a user supplied, without letting it reach the server's own netw
 
 Every address a host name resolves to is checked, and the connection is made to the address
 that was checked, so redirects, odd IP spellings and DNS answers that change are covered.
+Behind an HTTP(S) or SOCKS proxy the proxy looks the name up again and connects, so it should
+refuse private addresses too.
 
 Environment variable:
-  URL_BLOCK_PRIVATE  Refuse loopback, private and other non-public addresses (default true).
-                     Link-local addresses, such as cloud metadata, are always refused.
+  URL_BLOCK_PRIVATE  Refuse loopback, private and other non-public addresses, and names that only
+                     a proxy can resolve (default true). Link-local addresses (169.254.0.0/16 and
+                     fe80::/10), which most cloud metadata services use, are always refused.
 
 Author: Jason A. Cox
 github.com/jasonacox/TinyLLM
@@ -45,12 +48,15 @@ def address_allowed(address, block_private=True):
             return address_allowed(str(inner), block_private)
     if ip.is_link_local or ip.is_multicast:
         return False
-    return not block_private or (ip.is_global and not ip.is_reserved)
+    # Python counts the old IPv6 site-local range as global
+    private = not ip.is_global or ip.is_reserved or getattr(ip, "is_site_local", False)
+    return not (private and block_private)
 
 
 def resolve(host, port):
     """Resolve a host to (address, port) pairs. Raises UrlBlocked if any address is refused."""
-    infos = socket.getaddrinfo(host.strip("[]"), port, type=socket.SOCK_STREAM)
+    # "10.0.0.1." is the same host to a proxy, but does not resolve here
+    infos = socket.getaddrinfo(host.strip("[]").rstrip("."), port, type=socket.SOCK_STREAM)
     for info in infos:
         if not address_allowed(info[4][0], block_private=False):
             raise UrlBlocked(f"{host} is a link-local or multicast address, which cannot be imported.")
@@ -100,8 +106,10 @@ class _CheckedAdapter(HTTPAdapter):
             parts = urlsplit(request.url)
             try:
                 resolve(parts.hostname, parts.port)
-            except OSError:
-                pass  # only the proxy can resolve it
+            except OSError as erro:
+                if BLOCK_PRIVATE:
+                    raise UrlBlocked(f"{parts.hostname} could not be checked because only the proxy can resolve it. "
+                                     "Set URL_BLOCK_PRIVATE=false to leave that check to the proxy.") from erro
         return super().send(request, *args, **kwargs)
 
 
@@ -110,4 +118,9 @@ def fetch(url):
     with requests.Session() as session:
         session.mount("http://", _CheckedAdapter())
         session.mount("https://", _CheckedAdapter())
-        return session.get(url, timeout=TIMEOUT)
+        try:
+            return session.get(url, timeout=TIMEOUT)
+        except (UrlBlocked, requests.RequestException):
+            raise
+        except ValueError as erro:  # some malformed URLs and redirects
+            raise requests.exceptions.InvalidURL(str(erro)) from erro
