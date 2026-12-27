@@ -1,4 +1,6 @@
-"""Document Manager: /embed reads and deletes tmp_filename, so it may only be a file that /upload created."""
+"""Document Manager security: which files /embed may read and delete, and what needs a login."""
+import asyncio
+import base64
 import importlib
 import os
 import re
@@ -12,15 +14,17 @@ CHATBOT = Path(__file__).resolve().parents[1]
 UUID_NAME = "11111111-1111-4111-8111-111111111111.txt"
 
 
-@pytest.fixture(params=["uploads", "./uploads/", "absolute"])
-def docman(request, monkeypatch, tmp_path):
-    """docman with a stand-in for Weaviate, for each way UPLOAD_FOLDER can be written."""
+def load_docman(monkeypatch, tmp_path, folder="uploads", username=None, password=None):
+    """Import docman with these settings and a stand-in for Weaviate."""
     (tmp_path / "docman").symlink_to(CHATBOT / "docman")  # the page templates
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(CHATBOT))
-    folder = str(tmp_path / "uploads") if request.param == "absolute" else request.param
     monkeypatch.setenv("UPLOAD_FOLDER", folder)
-    monkeypatch.delenv("USERNAME", raising=False)
+    for name, value in (("USERNAME", username), ("PASSWORD", password)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
 
     documents = importlib.import_module("app.rag.documents").Documents
     stored = []
@@ -34,8 +38,16 @@ def docman(request, monkeypatch, tmp_path):
     module = importlib.import_module("docman")
     module.stored = stored
     module.web = TestClient(module.app)
-    yield module
-    sys.modules.pop("docman", None)
+    # monkeypatch puts the original sys.modules entry back after the test
+    monkeypatch.setitem(sys.modules, "docman", module)
+    return module
+
+
+@pytest.fixture(params=["uploads", "./uploads/", "absolute"])
+def docman(request, monkeypatch, tmp_path):
+    """docman for each way UPLOAD_FOLDER can be written."""
+    folder = str(tmp_path / "uploads") if request.param == "absolute" else request.param
+    return load_docman(monkeypatch, tmp_path, folder)
 
 
 def embed(docman, tmp_filename, filename="notes.txt"):
@@ -103,3 +115,60 @@ def test_unsupported_upload_is_still_cleaned_up(docman, name):
 def test_url_import_needs_no_upload(docman):
     assert embed(docman, "", "https://example.com/") == 200
     assert docman.stored == ["https://example.com/"]
+
+
+PASSWORD = "long pässword " * 8  # over 72 bytes
+
+
+def basic(username, password):
+    return "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+
+
+def socket_connects(docman, authorization=None):
+    env = {} if authorization is None else {"HTTP_AUTHORIZATION": authorization}
+    return asyncio.run(docman.handle_connect("session", env)) is not False
+
+
+BAD_LOGINS = [None, "", "Basic", "Basic !", "Basic /w==", basic("sam", "wrong"), basic("jo", PASSWORD),
+              basic("sam", ""), basic("sam", PASSWORD).replace("Basic", "Bearer")]
+
+
+def test_login_is_required_everywhere(monkeypatch, tmp_path):
+    docman = load_docman(monkeypatch, tmp_path, username="sam", password=PASSWORD)
+    open_paths = {"/version", "/socket.io.js", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+    checked = 0
+    for route in docman.app.routes:
+        for method in (getattr(route, "methods", None) or set()) - {"HEAD"}:
+            if route.path not in open_paths:
+                assert docman.web.request(method, route.path).status_code == 401, route.path
+                checked += 1
+    assert checked >= 10
+
+
+@pytest.mark.parametrize("authorization", BAD_LOGINS)
+def test_wrong_login_is_refused(monkeypatch, tmp_path, authorization):
+    docman = load_docman(monkeypatch, tmp_path, username="sam", password=PASSWORD)
+    headers = {} if authorization is None else {"Authorization": authorization}
+    assert docman.web.get("/stats", headers=headers).status_code == 401
+    assert not socket_connects(docman, authorization)
+    assert docman.client == {}
+
+
+def test_right_login_is_accepted(monkeypatch, tmp_path):
+    ascii_password = "x" * 100
+    docman = load_docman(monkeypatch, tmp_path, username="sam", password=ascii_password)
+    login = basic("sam", ascii_password)
+    assert docman.web.get("/stats", headers={"Authorization": login}).status_code == 200
+    assert socket_connects(docman, login)
+
+
+def test_no_login_unless_username_is_set(monkeypatch, tmp_path):
+    docman = load_docman(monkeypatch, tmp_path)
+    assert docman.web.get("/stats").status_code == 200
+    assert socket_connects(docman)
+
+
+@pytest.mark.parametrize("password, warns", [(None, True), ("mine", False)])
+def test_default_password_is_warned_about(monkeypatch, tmp_path, caplog, password, warns):
+    load_docman(monkeypatch, tmp_path, username="sam", password=password)
+    assert ("Set PASSWORD" in caplog.text) is warns
