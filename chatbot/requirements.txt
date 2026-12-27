@@ -4,25 +4,25 @@
 # Core dependencies
 fastapi>=0.104.1
 uvicorn>=0.24.0
-python-socketio>=5.10.0
-jinja2>=3.1.2
+python-socketio>=5.16.2
+jinja2>=3.1.6
 openai>=1.3.0
-python-multipart>=0.0.6
+python-multipart>=0.0.31
 slowapi>=0.1.9
-requests>=2.31.0
-aiohttp>=3.9.1
+requests>=2.33.0
+aiohttp>=3.14.4
 
 # Document processing / web extraction
 bs4>=0.0.1
-lxml>=4.9.3
-pypdf>=3.17.1
+lxml>=6.1.0
+pypdf>=7.2.0
 pdfreader>=0.1.12
 pypandoc>=1.7.0
 pandas>=2.0.0
 openpyxl>=3.1.2
 
 # Image processing
-pillow-heif>=0.13.0
+pillow-heif>=1.3.0
 
 # Document generation dependencies
 reportlab>=4.0.0
