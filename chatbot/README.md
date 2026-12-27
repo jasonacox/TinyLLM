@@ -371,7 +371,7 @@ Below are the main environment variables for the Document Manager (Weaviate):
 | `PORT`                | 8000              | Port for the web server |
 | `COLLECTIONS_ADMIN`   | true              | Allow users to create and delete collections |
 | `USERNAME`            |                   | Set to require a login. Without it, anyone who can reach the port has full access |
-| `PASSWORD`            |                   | Password for `USERNAME`. Always set your own |
+| `PASSWORD`            |                   | Password for `USERNAME`. Always set your own. Both accept ASCII characters only |
 | `WEAVIATE_HOST`       | localhost         | Weaviate host |
 | `WEAVIATE_GRPC_HOST`  | localhost         | Weaviate gRPC host |
 | `WEAVIATE_PORT`       | 8080              | Weaviate port |

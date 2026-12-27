@@ -34,12 +34,12 @@ def load_docman(monkeypatch, tmp_path, folder="uploads", username=None, password
                         lambda self, *args, content=None, **kwargs: stored.append(content))
     monkeypatch.setattr(documents, "add_url", lambda self, *args: stored.append(args[2]))
 
-    monkeypatch.delitem(sys.modules, "docman", raising=False)
+    # Import a fresh copy; setitem makes monkeypatch take it out again after the test
+    monkeypatch.setitem(sys.modules, "docman", None)
+    monkeypatch.delitem(sys.modules, "docman")
     module = importlib.import_module("docman")
     module.stored = stored
     module.web = TestClient(module.app)
-    # monkeypatch puts the original sys.modules entry back after the test
-    monkeypatch.setitem(sys.modules, "docman", module)
     return module
 
 
@@ -117,7 +117,7 @@ def test_url_import_needs_no_upload(docman):
     assert docman.stored == ["https://example.com/"]
 
 
-PASSWORD = "long pässword " * 8  # over 72 bytes
+PASSWORD = "x" * 100
 
 
 def basic(username, password):
@@ -126,10 +126,13 @@ def basic(username, password):
 
 def socket_connects(docman, authorization=None):
     env = {} if authorization is None else {"HTTP_AUTHORIZATION": authorization}
-    return asyncio.run(docman.handle_connect("session", env)) is not False
+    results = {asyncio.run(docman.handle_connect("session", env, *auth)) is not False
+               for auth in ((), ({"token": "x"},))}  # clients may add an auth payload
+    assert len(results) == 1
+    return results.pop()
 
 
-BAD_LOGINS = [None, "", "Basic", "Basic !", "Basic /w==", basic("sam", "wrong"), basic("jo", PASSWORD),
+BAD_LOGINS = [None, "", "Basic", "Basic !", "Basic /w==", basic("sam", "wrong"), basic("sam", PASSWORD[:-1] + "y"), basic("jo", PASSWORD),
               basic("sam", ""), basic("sam", PASSWORD).replace("Basic", "Bearer")]
 
 
@@ -155,9 +158,8 @@ def test_wrong_login_is_refused(monkeypatch, tmp_path, authorization):
 
 
 def test_right_login_is_accepted(monkeypatch, tmp_path):
-    ascii_password = "x" * 100
-    docman = load_docman(monkeypatch, tmp_path, username="sam", password=ascii_password)
-    login = basic("sam", ascii_password)
+    docman = load_docman(monkeypatch, tmp_path, username="sam", password=PASSWORD)
+    login = basic("sam", PASSWORD)
     assert docman.web.get("/stats", headers={"Authorization": login}).status_code == 200
     assert socket_connects(docman, login)
 
@@ -168,7 +170,8 @@ def test_no_login_unless_username_is_set(monkeypatch, tmp_path):
     assert socket_connects(docman)
 
 
-@pytest.mark.parametrize("password, warns", [(None, True), ("mine", False)])
-def test_default_password_is_warned_about(monkeypatch, tmp_path, caplog, password, warns):
-    load_docman(monkeypatch, tmp_path, username="sam", password=password)
+@pytest.mark.parametrize("username, password, warns", [
+    ("sam", None, True), ("sam", "mine", False), (None, None, False)])
+def test_default_password_is_warned_about(monkeypatch, tmp_path, caplog, username, password, warns):
+    load_docman(monkeypatch, tmp_path, username=username, password=password)
     assert ("Set PASSWORD" in caplog.text) is warns

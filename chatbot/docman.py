@@ -14,8 +14,8 @@ Environment Variables:
 - COLLECTIONS: Comma separated list of collections allowed (default all)
 - PORT: Port for the web server (default 8000)
 - COLLECTIONS_ADMIN: Allow users to create and delete collections (default True)
-- USERNAME: Set to require a login (default none, no login)
-- PASSWORD: Password for USERNAME. Always set your own
+- USERNAME: Set to require a login, ASCII characters only (default none, no login)
+- PASSWORD: Password for USERNAME. Always set your own (ASCII characters only)
 
 Setup:
 - pip install fastapi uvicorn jinja2 bs4 pypdf requests lxml aiohttp
@@ -471,7 +471,7 @@ app.mount("/", socket_app)  # Here we mount socket app to main fastapi app
 
 # Client connected - start thread to send updates
 @sio.on('connect')
-async def handle_connect(session_id, env):
+async def handle_connect(session_id, env, auth=None):
     if not valid_socket_login(env):
         return False  # refuse the connection
     await sio.emit('connected', {'data': f'Connected to TinyLLM Document Manager {VERSION}',
