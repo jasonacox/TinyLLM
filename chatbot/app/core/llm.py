@@ -302,7 +302,11 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 log(f"Retrying in {retry_delay} seconds...")
                 await asyncio.sleep(retry_delay)
             else:
+                client[sid]["image_data"] = ""
                 raise LLMError(f"Failed after {max_retries} attempts: {error_msg}") from e
+
+    if not response:
+        client[sid]["image_data"] = ""
 
     if not client[sid]["remember"]:
         client[sid]["remember"] = True
