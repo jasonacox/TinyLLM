@@ -4,6 +4,15 @@
 
 The TinyLLM Chatbot docker container is available at: [jasonacox/chatbot](https://hub.docker.com/r/jasonacox/chatbot).
 
+## 0.16.8 - DocMan URL Import Security Fix
+
+**If you run the Document Manager (`jasonacox/docman`), upgrade now.** Every earlier version is affected.
+
+* DocMan - Security: importing a URL can no longer reach private or local addresses. Before, anyone who could use the Document Manager could read pages inside your network through it. This covers redirects and host names that resolve to private addresses.
+* **Changed:** to import pages from your own network, set `URL_BLOCK_PRIVATE=false`. Only do this if you trust everyone who can reach the Document Manager. Link-local addresses, such as cloud metadata, stay blocked.
+* DocMan - HTTPS certificates are now checked when reading a page's title, as they already were for the import itself.
+* DocMan - The page now shows why an upload or import failed, a site that does not answer no longer hangs the server, and each import fetches the page once less.
+
 ## 0.16.7 - DocMan Security Fix
 
 **If you run the Document Manager (`jasonacox/docman`), upgrade now.** Every earlier version is affected.

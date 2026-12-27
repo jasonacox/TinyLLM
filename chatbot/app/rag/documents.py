@@ -35,7 +35,7 @@ Requirements:
     !pip install weaviate-client pdfreader bs4 pypandoc pypdf requests pandas openpyxl
 
 Run Test:
-    WEAVIATE_HOST=localhost python3 documents.py
+    WEAVIATE_HOST=localhost python3 -m app.rag.documents   (from the chatbot folder)
 
 Author: Jason A. Cox
 16 September 2024
@@ -63,6 +63,8 @@ import weaviate.classes as wvc # pylint: disable=unused-import
 from weaviate.auth import AuthApiKey
 from weaviate.classes.query import Filter
 from weaviate.exceptions import WeaviateConnectionError
+
+from app.rag.fetch import fetch
 
 # optional - download pandoc
 #from pypandoc.pandoc_download import download_pandoc
@@ -876,10 +878,11 @@ def break_up_content(text, max_size):
 
 def extract_from_url(url, title):
     """
-    Extract text from a URL and return the content
+    Extract text from a URL and return the content. Raises UrlBlocked for an address
+    the server must not fetch.
     """
     try:
-        response = requests.get(url, allow_redirects=True, timeout=10)
+        response = fetch(url)
         response.raise_for_status()
     except requests.RequestException as e:
         m = f"Failed to fetch the webpage. Error: {str(e)}"

@@ -31,7 +31,7 @@ RUN pip install python-socketio
 # Copy local files into container
 COPY docman.py /app/docman.py
 COPY app/core/config.py /app/app/core/config.py
-COPY app/rag/documents.py /app/app/rag/documents.py
+COPY app/rag/documents.py app/rag/fetch.py /app/app/rag/
 COPY docman /app/docman
 COPY setup_pandoc.py /app/setup_pandoc.py
 
