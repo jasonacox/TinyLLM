@@ -137,3 +137,20 @@ def test_context_after_retry_has_single_prompt(monkeypatch, session):
     monkeypatch.setattr(llm, "llm_stream", fake)
     asyncio.run(llm.ask("hello again", session, FakeSio()))
     assert _user_turns(llm.client[session]["context"], "hello again") == 1
+
+
+def test_model_not_found_retry_sends_prompt_once(monkeypatch, session):
+    """When the model does not exist, the prompt must appear exactly once in the retry call.
+    Before the fix, drop_pending_prompt() was not called on this path so the loop
+    re-appended the prompt and the retry carried it twice."""
+    async def fake_test_model():
+        return True
+
+    monkeypatch.setattr(llm, "test_model", fake_test_model)
+    fake = FakeStream(["The model 'm' does not exist"])
+    monkeypatch.setattr(llm, "llm_stream", fake)
+    asyncio.run(llm.ask("unique question", session, FakeSio()))
+    first, retry = fake.chat.completions.calls
+    assert _user_turns(first, "unique question") == 1
+    assert _user_turns(retry, "unique question") == 1, "retry must not resend the prompt twice"
+    assert _user_turns(llm.client[session]["context"], "unique question") == 1
