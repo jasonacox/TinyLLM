@@ -14,6 +14,8 @@ Environment Variables:
 - COLLECTIONS: Comma separated list of collections allowed (default all)
 - PORT: Port for the web server (default 8000)
 - COLLECTIONS_ADMIN: Allow users to create and delete collections (default True)
+- USERNAME: Set to require a login (default none, no login)
+- PASSWORD: Password for USERNAME. Always set your own
 
 Setup:
 - pip install fastapi uvicorn jinja2 bs4 pypdf requests lxml aiohttp
@@ -32,14 +34,13 @@ TinyLLM: github.com/jasonacox/TinyLLM
 # Import Libraries
 import json
 import os
+import re
 import time
 import sys
 import uuid
 import datetime
 from io import BytesIO
 import logging
-
-from chatbot.app.rag.documents import Documents
 
 import requests
 import socketio
@@ -162,6 +163,18 @@ def get_current_user(credentials: HTTPBasicCredentials = Depends(security)):
 # Ensure the upload folder exists
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
+# /upload always saves files as "<uuid4>.<extension>" directly inside UPLOAD_FOLDER
+UPLOAD_NAME = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\..*", re.DOTALL)
+
+# Check that a path sent by the client is a file /upload created. /embed reads and
+# deletes this file, so any other path must be refused.
+def is_uploaded_file(path):
+    name = os.path.basename(path)
+    return (UPLOAD_NAME.fullmatch(name) is not None
+            and path == os.path.join(UPLOAD_FOLDER, name)
+            and os.path.isfile(path)
+            and not os.path.islink(path))
+
 # Create list of documents in the collection
 def collection_files(collection=None):
     if not collection:
@@ -275,6 +288,9 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
     form = await request.form()
     filename = form['filename']
     tmp_filename = form['tmp_filename']
+    # tmp_filename is empty only when embedding a URL
+    if (tmp_filename or not filename.startswith("http")) and not is_uploaded_file(tmp_filename):
+        raise HTTPException(status_code=400, detail="Invalid upload")
     title = form['title']
     collection = form['collection']
     chunk_size = int(form['chunk_size']) or MAX_CHUNK_SIZE

@@ -1,0 +1,105 @@
+"""Document Manager: /embed reads and deletes tmp_filename, so it may only be a file that /upload created."""
+import importlib
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+CHATBOT = Path(__file__).resolve().parents[1]
+UUID_NAME = "11111111-1111-4111-8111-111111111111.txt"
+
+
+@pytest.fixture(params=["uploads", "./uploads/", "absolute"])
+def docman(request, monkeypatch, tmp_path):
+    """docman with a stand-in for Weaviate, for each way UPLOAD_FOLDER can be written."""
+    (tmp_path / "docman").symlink_to(CHATBOT / "docman")  # the page templates
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(CHATBOT))
+    folder = str(tmp_path / "uploads") if request.param == "absolute" else request.param
+    monkeypatch.setenv("UPLOAD_FOLDER", folder)
+    monkeypatch.delenv("USERNAME", raising=False)
+
+    documents = importlib.import_module("app.rag.documents").Documents
+    stored = []
+    monkeypatch.setattr(documents, "connect", lambda self: True)
+    monkeypatch.setattr(documents, "all_collections", lambda self: ["docs"])
+    monkeypatch.setattr(documents, "add_document",
+                        lambda self, *args, content=None, **kwargs: stored.append(content))
+    monkeypatch.setattr(documents, "add_url", lambda self, *args: stored.append(args[2]))
+
+    monkeypatch.delitem(sys.modules, "docman", raising=False)
+    module = importlib.import_module("docman")
+    module.stored = stored
+    module.web = TestClient(module.app)
+    yield module
+    sys.modules.pop("docman", None)
+
+
+def embed(docman, tmp_filename, filename="notes.txt"):
+    return docman.web.post("/embed", data={
+        "filename": filename, "tmp_filename": tmp_filename, "title": "Notes",
+        "collection": "docs", "chunk_size": "1024"}).status_code
+
+
+def upload(docman, name="notes.txt"):
+    page = docman.web.post("/upload", data={"collection": "docs", "url": ""},
+                           files={"file": (name, b"hello")})
+    assert page.status_code == 200
+    return re.search(r'name="tmp_filename" value="([^"]*)"', page.text)[1]
+
+
+# The type decides whether the file is read, but the file was deleted for every one of them
+@pytest.mark.parametrize("filename", ["notes.txt", "notes.unsupported", "http://example.com/"])
+@pytest.mark.parametrize("path", [
+    "{outside}/secret.txt",                    # another folder
+    "{outside}/" + UUID_NAME,                  # another folder, name like an upload
+    "{uploads}/../outside/" + UUID_NAME,       # climbs out of the upload folder
+    "{uploads}/keep.txt",                      # in the upload folder, but not from /upload
+    "{uploads}/" + UUID_NAME,                  # symlink to a file outside
+])
+def test_embed_refuses_any_other_file(docman, tmp_path, path, filename):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    uploads = Path(docman.UPLOAD_FOLDER)
+    files = [outside / "secret.txt", outside / UUID_NAME, uploads / "keep.txt"]
+    for file in files:
+        file.write_text("secret")
+    (uploads / UUID_NAME).symlink_to(outside / "secret.txt")
+
+    path = path.format(outside=outside, uploads=docman.UPLOAD_FOLDER.rstrip("/"))
+    assert embed(docman, path, filename) == 400
+    assert docman.stored == []
+    assert all(file.exists() for file in files)
+    assert (uploads / UUID_NAME).is_symlink()
+
+
+@pytest.mark.parametrize("path", ["", "uploads", "missing\x00.txt"])
+def test_embed_refuses_a_file_without_an_upload(docman, path):
+    assert embed(docman, path) == 400
+    assert docman.stored == []
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "My Notes.v2.TXT"])
+def test_upload_then_embed_stores_and_cleans_up(docman, name):
+    path = upload(docman, name)
+    assert Path(path).read_bytes() == b"hello"
+    assert embed(docman, path, name) == 200
+    assert docman.stored == ["hello"]
+    assert not os.path.exists(path)
+    assert embed(docman, path, name) == 400  # already used
+
+
+@pytest.mark.parametrize("name", ["notes", "notes.", "notes.zip"])
+def test_unsupported_upload_is_still_cleaned_up(docman, name):
+    path = upload(docman, name)
+    assert embed(docman, path, name) == 200
+    assert docman.stored == []
+    assert not os.path.exists(path)
+
+
+def test_url_import_needs_no_upload(docman):
+    assert embed(docman, "", "https://example.com/") == 200
+    assert docman.stored == ["https://example.com/"]
