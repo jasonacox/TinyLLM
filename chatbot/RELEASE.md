@@ -4,6 +4,15 @@
 
 The TinyLLM Chatbot docker container is available at: [jasonacox/chatbot](https://hub.docker.com/r/jasonacox/chatbot).
 
+## 0.16.7 - DocMan Security Fix
+
+**If you run the Document Manager (`jasonacox/docman`), upgrade now.** Every earlier version is affected.
+
+* DocMan - Security: `/embed` only accepts files that were uploaded through the Document Manager. Before, anyone who could reach its port could read text files on the server and delete files (GHSA-jmwg-3h42-pr63). Thanks to @kayrastos for the report and the patch.
+* DocMan - Security: with `USERNAME` set, `/stats` and the live updates now need the login too. Tools that read `/stats` must send it.
+* DocMan - Passwords longer than 72 bytes work, and a warning is logged when `USERNAME` is set without `PASSWORD`.
+* DocMan - Fixed the Docker image, which did not start when built from recent code.
+
 ## 0.16.6 - UI Enhancements and Intent Router Improvements
 
 * Added download button for generated and uploaded images with hover-to-reveal functionality.
