@@ -10,7 +10,7 @@ github.com/jasonacox/TinyLLM
 """
 
 # Version of the TinyLLM (Major, Minor, Patch)
-VERSION = "v0.16.8"
+VERSION = "v0.16.9"
 
 # Imports
 import os
