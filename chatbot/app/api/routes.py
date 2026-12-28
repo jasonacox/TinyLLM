@@ -53,6 +53,7 @@ from app.core.config import (log, debug, stats, VERSION, API_KEY, API_BASE, LITE
                         OPENAI_IMAGE_QUALITY, baseprompt, REPEAT_WINDOW, REPEAT_COUNT)
 from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
+from app.core import llm
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
 from app.core.prompts import (prompts, base_prompt, default_prompts, save_prompts, expand_prompt)
 from app.image import create_image_generator
@@ -136,6 +137,7 @@ def cleanup_old_sessions():
 @asynccontextmanager
 async def lifespan(app: FastAPI): # pylint: disable=unused-argument,redefined-outer-name
     log("Starting chatbot...")
+    warm_model_background(llm.MYMODEL)          # here, not in run.py, because the container starts uvicorn directly
     yield
     log("Shutting down chatbot...")
     rag_documents.close()

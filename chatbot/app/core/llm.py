@@ -194,8 +194,6 @@ async def init_llm():
         else:
             log("Sleeping 5 seconds...")
             await asyncio.sleep(5)
-    if KEEP_ALIVE:
-        await asyncio.to_thread(warm_model, MYMODEL)                           # off the event loop
 
 # Function - Send user prompt to LLM for streaming response
 async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None) -> Any:
