@@ -101,9 +101,12 @@ class _CheckedAdapter(HTTPAdapter):
 
     # Runs for the first request and for every redirect
     def send(self, request, *args, **kwargs):
+        parts = urlsplit(request.url)
+        if "%" in parts.hostname and ":" not in parts.hostname:
+            # A proxy might decode it to another host. Only an IPv6 zone id may have a "%".
+            raise requests.exceptions.InvalidURL(f"Invalid host {parts.hostname}")
         if select_proxy(request.url, kwargs.get("proxies")):
             # The proxy makes the connection, so check what the name resolves to here
-            parts = urlsplit(request.url)
             try:
                 resolve(parts.hostname, parts.port)
             except OSError as erro:

@@ -1,5 +1,6 @@
 """Importing a URL must not reach the server's own network, whatever the URL looks like."""
 import importlib
+import io
 import socket
 import sys
 import threading
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from pypdf import PdfWriter
 from test_docman_upload import embed, load_docman
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,6 +34,23 @@ def web():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.server.hits.append(self.path)
+            if self.path == "/untyped":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/plain.pdf":
+                pdf = io.BytesIO()
+                writer = PdfWriter()
+                writer.add_blank_page(100, 100)
+                writer.metadata = None
+                writer.write(pdf)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(len(pdf.getvalue())))
+                self.end_headers()
+                self.wfile.write(pdf.getvalue())
+                return
             if self.path.startswith("/to/"):
                 self.send_response(302)
                 self.send_header("Location", self.path[4:])
@@ -126,7 +145,8 @@ def test_certificate_is_checked_and_timeout_is_set(names, monkeypatch):
     assert seen["timeout"] == fetcher.TIMEOUT
 
 
-@pytest.mark.parametrize("url", ["http://a..b/", f"http://{'a' * 64}.test/", "http://[::1", "http://public.test:99999/"])
+@pytest.mark.parametrize("url", ["http://a..b/", f"http://{'a' * 64}.test/", "http://[::1", "http://public.test:99999/",
+                                 "http://public%20.test/", "http://10.0.0.1%252e/"])
 def test_malformed_url_is_a_request_error(web, names, url):
     for bad in (url, f"http://public.test:{web.port}/to/{url}"):
         with pytest.raises(requests.RequestException):
@@ -154,6 +174,11 @@ def test_proxy_is_used_but_not_for_private_addresses(web, names, monkeypatch):
     assert fetcher.fetch("http://only-the-proxy-knows.test/page").text == "hello"
     with pytest.raises(fetcher.UrlBlocked):
         fetcher.fetch("http://169.254.169.254./")
+    # Never send a host the proxy could decode into another one
+    hits = len(web.hits)
+    with pytest.raises(requests.exceptions.InvalidURL):
+        fetcher.fetch("http://169.254.169.254%252e/")
+    assert len(web.hits) == hits
 
 
 @pytest.mark.parametrize("url", [
@@ -180,6 +205,16 @@ def test_document_manager_imports_private_urls_when_allowed(web, names, monkeypa
     assert f'name="title" value="{url}"' in page.text  # plain text has no title
     assert embed(docman, "", url) == 200
     assert docman.stored == ["hello"]
+
+
+def test_document_manager_handles_a_pdf_without_metadata_and_a_page_without_a_type(
+        web, names, monkeypatch, tmp_path):
+    docman = load_docman(monkeypatch, tmp_path)
+    url = f"http://public.test:{web.port}"
+    page = docman.web.post("/upload", data={"collection": "docs", "url": f"{url}/plain.pdf"})
+    assert page.status_code == 200
+    assert f"PDF Document {url}/plain.pdf" in page.text
+    assert embed(docman, "", f"{url}/untyped") == 400
 
 
 def test_document_manager_reports_a_url_it_cannot_fetch(names, monkeypatch, tmp_path):
