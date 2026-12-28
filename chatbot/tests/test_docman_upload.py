@@ -32,7 +32,6 @@ def load_docman(monkeypatch, tmp_path, folder="uploads", username=None, password
     monkeypatch.setattr(documents, "all_collections", lambda self: ["docs"])
     monkeypatch.setattr(documents, "add_document",
                         lambda self, *args, content=None, **kwargs: stored.append(content))
-    monkeypatch.setattr(documents, "add_url", lambda self, *args: stored.append(args[2]))
 
     # Import a fresh copy; setitem makes monkeypatch take it out again after the test
     monkeypatch.setitem(sys.modules, "docman", None)
@@ -47,7 +46,9 @@ def load_docman(monkeypatch, tmp_path, folder="uploads", username=None, password
 def docman(request, monkeypatch, tmp_path):
     """docman for each way UPLOAD_FOLDER can be written."""
     folder = str(tmp_path / "uploads") if request.param == "absolute" else request.param
-    return load_docman(monkeypatch, tmp_path, folder)
+    module = load_docman(monkeypatch, tmp_path, folder)
+    monkeypatch.setattr(type(module.documents), "add_url", lambda self, *args: module.stored.append(args[2]) or True)
+    return module
 
 
 def embed(docman, tmp_filename, filename="notes.txt"):

@@ -14,6 +14,7 @@ Environment Variables:
 - COLLECTIONS: Comma separated list of collections allowed (default all)
 - PORT: Port for the web server (default 8000)
 - COLLECTIONS_ADMIN: Allow users to create and delete collections (default True)
+- URL_BLOCK_PRIVATE: Refuse to import URLs on private or local addresses (default True)
 - USERNAME: Set to require a login, ASCII characters only (default none, no login)
 - PASSWORD: Password for USERNAME. Always set your own (ASCII characters only)
 
@@ -56,6 +57,7 @@ from contextlib import asynccontextmanager
 from pypdf import PdfReader
 
 from app.rag.documents import Documents
+from app.rag.fetch import UrlBlocked, fetch
 
 # TinyLLM Doc Manager Version
 from app.core.config import VERSION
@@ -203,14 +205,15 @@ def validate_collection(collection):
 
 # Get a title from a URL
 def get_title_from_url(url):
-    response = requests.get(url, verify=False)
+    response = fetch(url)
     if response.status_code != 200:
         return None
     content_type = response.headers.get('content-type', '')
     if 'pdf' in content_type:
         pdf_content = BytesIO(response.content)
         pdf = PdfReader(pdf_content)
-        title = pdf.metadata.get('/Title') or pdf.metadata.get('/Subject') or pdf.metadata.get('/Author') or f'PDF Document {url}'
+        info = pdf.metadata or {}
+        title = info.get('/Title') or info.get('/Subject') or info.get('/Author') or f'PDF Document {url}'
         return title
     elif 'html' in content_type:
         soup = BeautifulSoup(response.content, 'html.parser')
@@ -262,11 +265,14 @@ async def upload_file(request: Request, user: dict = Depends(get_current_user if
             buffer.write(await file.read())
     elif url:
         filename = url
-        title = url
         # Get title by pulling URL
-        response = requests.get(url, verify=False)
-        if response.status_code == 200:
-            title = get_title_from_url(url)
+        try:
+            title = get_title_from_url(url) or url
+        except UrlBlocked as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except requests.RequestException as e:
+            log(f"Unable to fetch {url}: {e}")
+            raise HTTPException(status_code=400, detail="Unable to fetch the URL.") from e
     return templates.TemplateResponse(request, "embed.html", {"request": request,
                                                      "filename": filename,
                                                      "tmp_filename": tmp_filename,
@@ -295,7 +301,12 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
         chunk_size = 0
     collection = request.cookies.get('collection', collection)
     collection = validate_collection(collection)
-    documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+    try:
+        added = documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+    except UrlBlocked as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not added and filename.startswith("http"):
+        raise HTTPException(status_code=400, detail="Nothing was imported: unable to read the URL.")
     # Delete the temporary file
     if tmp_filename and os.path.exists(tmp_filename):
         os.remove(tmp_filename)
