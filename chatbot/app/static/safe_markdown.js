@@ -6,8 +6,8 @@
  * and javascript: links straight through, so rendering its output with
  * innerHTML would execute attacker-controlled script in the chat page.
  *
- * This module renders markdown with raw HTML escaped (shown as text) and
- * link/image URLs limited to safe schemes. It must be loaded after marked.js.
+ * This module renders markdown and sanitizes the resulting HTML with
+ * DOMPurify. It must be loaded after marked.js and purify.min.js.
  */
 (function (root) {
     function escapeHtml(unsafe) {
@@ -35,30 +35,17 @@
         return isSafeUrl(url) ? url : "#";
     }
 
-    const safeExtension = {
-        renderer: {
-            // Raw HTML blocks and inline tags are displayed as text
-            html(token) {
-                return escapeHtml(typeof token === "string" ? token : token.text);
-            }
-        },
-        walkTokens(token) {
-            if ((token.type === "link" || token.type === "image") && !isSafeUrl(token.href)) {
-                token.href = "#";
-            }
-        }
-    };
-
     function renderMarkdownSafe(text) {
-        return root.marked.parse(String(text || ""), {
+        // Without a working sanitizer, throw so the caller falls back to plain text
+        if (!root.DOMPurify || !root.DOMPurify.isSupported) {
+            throw new Error("DOMPurify is not available");
+        }
+        const html = root.marked.parse(String(text || ""), {
             breaks: true,
             gfm: true,
             pedantic: false
         });
-    }
-
-    if (root.marked && typeof root.marked.use === "function") {
-        root.marked.use(safeExtension);
+        return root.DOMPurify.sanitize(html);
     }
 
     root.escapeHtml = escapeHtml;

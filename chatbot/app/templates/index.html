@@ -734,7 +734,8 @@
     <script src="/static/socket.io.js"></script>
     <!-- Markdown parser library for full markdown support -->
     <script src="/static/marked.min.js"></script>
-    <!-- Escapes raw HTML and unsafe link schemes in LLM markdown output -->
+    <!-- Sanitizes the HTML rendered from LLM markdown output -->
+    <script src="/static/purify.min.js"></script>
     <script src="/static/safe_markdown.js"></script>
     <!-- Syntax highlighting library -->
     <script src="/static/prism.min.js"></script>
@@ -1134,7 +1135,7 @@
                 // Parse any buffered AI content when streaming completes
                 if (aiResponseElement && aiResponseBuffer.trim()) {
                     try {
-                        // Raw HTML in LLM output is escaped and unsafe link schemes removed
+                        // Rendered HTML is sanitized; throws (plain text fallback below) if it cannot be
                         const htmlContent = renderMarkdownSafe(aiResponseBuffer);
                         aiResponseElement.innerHTML = htmlContent;
                         

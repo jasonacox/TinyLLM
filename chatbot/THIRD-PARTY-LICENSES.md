@@ -23,6 +23,14 @@ This project uses the following third-party libraries:
 - **Purpose**: Markdown parsing and rendering in the chat interface
 - **Files**: `app/static/marked.min.js`
 
+### DOMPurify
+- **Version**: 3.5.2 (unmodified `dist/purify.min.js` from the npm package)
+- **License**: Apache License 2.0 or Mozilla Public License 2.0 (dual licensed)
+- **Copyright**: Copyright (c) Cure53 and other contributors
+- **Website**: https://github.com/cure53/DOMPurify
+- **Purpose**: Sanitizes the HTML rendered from LLM markdown output before it is shown in the chat interface
+- **Files**: `app/static/purify.min.js`
+
 ### Socket.IO
 - **License**: MIT License
 - **Copyright**: Copyright (c) 2014-present Automattic <dev@cloudup.com>
@@ -159,7 +167,7 @@ SOFTWARE.
 
 ## Apache License 2.0
 
-Libraries using Apache License 2.0 (aiohttp, requests) are licensed under terms that allow free use, modification, and distribution. Full license text available at: https://www.apache.org/licenses/LICENSE-2.0
+Libraries using Apache License 2.0 (aiohttp, requests, DOMPurify) are licensed under terms that allow free use, modification, and distribution. Full license text available at: https://www.apache.org/licenses/LICENSE-2.0
 
 ## BSD License
 

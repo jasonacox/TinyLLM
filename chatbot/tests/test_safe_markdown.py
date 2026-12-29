@@ -1,24 +1,47 @@
 """Chatbot UI markdown rendering must not execute HTML/script from LLM output.
-Runs the real marked.min.js + safe_markdown.js in V8 (py_mini_racer).
-Run: pytest chatbot/tests -q"""
+Runs the real marked.min.js + purify.min.js + safe_markdown.js in a jsdom window (DOMPurify needs a DOM).
+Run: npm ci --prefix chatbot/tests && pytest chatbot/tests -q   (skipped without node and jsdom)"""
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-MiniRacer = pytest.importorskip("py_mini_racer").MiniRacer
-
-CHATBOT = Path(__file__).resolve().parent.parent
+TESTS = Path(__file__).resolve().parent
+CHATBOT = TESTS.parent
 STATIC = CHATBOT / "app" / "static"
 INDEX = CHATBOT / "app" / "templates" / "index.html"
 
 
+class Harness:
+    """One node process running jsdom_harness.js; a JSON line per call."""
+
+    def __init__(self, *scripts):
+        if not shutil.which("node") or not (TESTS / "node_modules" / "jsdom").is_dir():
+            pytest.skip("needs node and jsdom: npm ci --prefix chatbot/tests")
+        self.proc = subprocess.Popen(["node", str(TESTS / "jsdom_harness.js"), *scripts], text=True,
+                                     encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.unsafe = []
+
+    def call(self, fn, arg):
+        self.proc.stdin.write(json.dumps({"fn": fn, "arg": arg}) + "\n")
+        self.proc.stdin.flush()
+        reply = json.loads(self.proc.stdout.readline())
+        assert "error" not in reply, reply
+        self.unsafe = reply["unsafe"]              # what could run script if the result reached innerHTML
+        return reply["result"]
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=30)
+
+
 @pytest.fixture(scope="module")
 def js():
-    ctx = MiniRacer()
-    ctx.eval("var window = this; var self = this;")
-    ctx.eval((STATIC / "marked.min.js").read_text())
-    ctx.eval((STATIC / "safe_markdown.js").read_text())
-    return ctx
+    harness = Harness("marked.min.js", "purify.min.js", "safe_markdown.js")
+    yield harness
+    harness.close()
 
 
 def render(ctx, text):
@@ -31,10 +54,10 @@ def render(ctx, text):
     "<div>\n<iframe src='https://evil.example'></iframe>\n</div>",
     "<svg onload=alert(1)>",
 ])
-def test_raw_html_is_escaped(js, payload):
+def test_raw_html_is_sanitized(js, payload):
     out = render(js, payload)
-    assert "<img" not in out and "<script" not in out and "<iframe" not in out and "<svg" not in out
-    assert "&lt;" in out
+    assert "<script" not in out and "<iframe" not in out and "onerror" not in out and "onload" not in out
+    assert js.unsafe == []
 
 
 @pytest.mark.parametrize("payload", [
@@ -50,7 +73,26 @@ def test_unsafe_link_schemes_are_neutralized(js, payload):
     out = render(js, payload).lower()
     for scheme in ("javascript:", "java\tscript:", "vbscript:", "data:text"):
         assert f'="{scheme}' not in out and f"='{scheme}" not in out
-    assert 'href="#"' in out or 'src="#"' in out
+    assert js.unsafe == []
+
+
+@pytest.mark.parametrize("payload", [
+    "[click](java&#x73;cript:alert(1))",                       # entity-encoded scheme
+    '![<i title="x" onerror="alert(1)">](x)',                  # HTML in an image label breaks out of alt
+    "hello <code><img/src=x onerror=alert(1)></code>",         # text inside raw tags
+])
+def test_review_bypasses_are_blocked(js, payload):
+    out = render(js, payload)
+    assert "href=" not in out and "onerror" not in out
+    assert js.unsafe == []
+
+
+def test_fails_closed_without_the_sanitizer():
+    """No DOMPurify (script missing or blocked): throw, so index.html falls back to escaped plain text."""
+    harness = Harness("marked.min.js", "safe_markdown.js")
+    with pytest.raises(AssertionError, match="DOMPurify is not available"):
+        harness.call("renderMarkdownSafe", "**hi**")
+    harness.close()
 
 
 def test_markdown_still_renders(js):
@@ -59,7 +101,7 @@ def test_markdown_still_renders(js):
     assert "<strong>bold</strong>" in out
     assert "<code>x &lt; y</code>" in out
     assert '<a href="https://example.com">site</a>' in out
-    assert "print(&#39;&lt;b&gt;&#39;)" in out
+    assert "print('&lt;b&gt;')" in out
 
 
 def test_safe_url_and_escape_helpers(js):
@@ -70,7 +112,7 @@ def test_safe_url_and_escape_helpers(js):
 
 def test_index_uses_safe_renderer():
     html = INDEX.read_text()
-    assert "/static/safe_markdown.js" in html
+    assert 0 < html.index("/static/marked.min.js") < html.index("/static/purify.min.js") < html.index("/static/safe_markdown.js")
     assert "marked.parse(" not in html                     # all markdown goes through renderMarkdownSafe
     assert ">${value}</textarea>" not in html              # settings values are escaped
     assert "\"<a href='\" + linkURL" not in html           # news links are escaped
