@@ -114,7 +114,7 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
 | `URL_BLOCK_PRIVATE`     | false                                    | Refuse pasted URLs that resolve to loopback, private, CGNAT or other non-global addresses |
-| `URL_ALLOW_HOSTS`       |                                          | Comma list of hosts (and subdomains) that may be fetched; if set, all others are refused |
+| `URL_ALLOW_HOSTS`       |                                          | Comma list of hosts (and subdomains) that may be fetched; if set, all others are refused (a list with no usable entry, such as `, ,`, refuses every host) |
 | `URL_DENY_HOSTS`        |                                          | Comma list of hosts (and subdomains) or IPs that are refused; deny wins over allow |
 | `URL_MAX_BYTES`         |                                          | Max size of a fetched URL body (10485760 once any `URL_*` policy is set) |
 | `URL_MAX_REDIRECTS`     |                                          | Max redirects followed for a fetched URL (10 once any `URL_*` policy is set) |
@@ -279,6 +279,9 @@ Setting `URL_BLOCK_PRIVATE=true`, `URL_ALLOW_HOSTS`, `URL_DENY_HOSTS`, `URL_MAX_
 * refuses unspecified (`0.0.0.0`), link-local (including cloud metadata), multicast and reserved addresses, also when written as IPv4-mapped, 6to4 or NAT64 IPv6
 * checks every address a host name resolves to and connects only to a checked address (protects against DNS rebinding)
 * re-checks every redirect hop, and caps redirects, body size (after decompression) and total time (30 seconds)
+* decodes gzip and deflate responses itself, stopping at the size cap, and refuses any other `Content-Encoding`
+
+Entries in `URL_ALLOW_HOSTS` and `URL_DENY_HOSTS` may be written in Unicode or punycode (`bücher.example` or `xn--bcher-kva.example`). A denied IPv4 address is also refused when it is written as, or a name resolves to, an IPv4-mapped, 6to4 or NAT64 IPv6 address.
 
 `URL_BLOCK_PRIVATE=true` additionally refuses loopback, RFC1918, IPv6 ULA, CGNAT and any other non-global address. A refused URL shows the usual `[ERROR: Unable to read URL]` and the reason is logged.
 
