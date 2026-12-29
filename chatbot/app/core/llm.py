@@ -14,6 +14,7 @@ github.com/jasonacox/TinyLLM
 
 # Imports
 import asyncio
+import copy
 import time
 from typing import Optional, Any
 import openai
@@ -258,7 +259,7 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 model=client[sid]["model"],
                 stream=True,
                 temperature=TEMPERATURE,
-                messages=client[sid]["context"],
+                messages=copy.deepcopy(client[sid]["context"]),     # a copy: the session may change while this is pending
                 extra_body=EXTRA_BODY,
             )
             break

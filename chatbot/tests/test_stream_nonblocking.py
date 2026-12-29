@@ -587,6 +587,30 @@ def test_reset_while_chain_of_thought_is_thinking_drops_that_turn_and_greets(fak
     assert ctx == [greeting, {"role": "assistant", "content": "Hello!"}]
 
 
+def test_stock_command_cannot_change_a_request_in_flight(fakechat, monkeypatch):
+    c, _ = fakechat(hold=True)
+
+    async def company(query, model=None):
+        return "ACME"
+
+    async def price(company, model=None):
+        return "ACME is at 12."
+    monkeypatch.setattr(c.routes, "ask_llm", company); monkeypatch.setattr(c.routes, "get_stock", price)
+
+    async def go():
+        await c.connect("a"); await c.say("a", "hello")
+        stream = await c.stream("hello")                               # made, and waiting for the response headers
+        await c.say("a", "/stock ACME")                                # adds its question and answer to the context
+        added = c.context("a")[1:]
+        stream.headers.set(); stream.end()
+        await c.done("a"); await c.hangup("a")
+        return stream, added
+    stream, added = asyncio.run(go())
+    assert added == [{"role": "user", "content": "What is the stock price for ACME?"}, {"role": "assistant", "content": "ACME is at 12."}]
+    assert stream.request["messages"] == stream.sent                   # the request is still what it was when it was made
+    assert stream.sent[2:] == [{"role": "user", "content": "hello"}]
+
+
 def test_message_flood_during_a_reply_cannot_corrupt_the_reply(fakechat):
     c, fake = fakechat()
 
