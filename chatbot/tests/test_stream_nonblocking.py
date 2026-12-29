@@ -448,22 +448,37 @@ def test_client_retries_of_a_failing_backend_fail_safe(chat):
 
 
 # ── other events while a reply is pending ───────────────────────────────────
-def test_disconnect_mid_stream_ends_the_session_task_and_closes_the_stream(fakechat):
-    c, _ = fakechat()
+@pytest.mark.parametrize("waiting_for", ["headers", "token"])
+def test_disconnect_while_waiting_for_the_model_ends_the_request(fakechat, waiting_for):
+    c, fake = fakechat(hold=waiting_for == "headers")
 
     async def go():
         await c.connect("a"); await c.say("a", "a")
         stream = await c.stream("a")
-        stream.send("a-0 ", "a-1 ")
-        await c.until(lambda: len(c.seen("a", "ai")) == 2)
-        await c.routes.handle_disconnect("a")
-        stream.send("a-2 ")                                            # the model does not know yet and goes on
-        await c.ended("a")                                             # send_update is gone
+        if waiting_for == "token":
+            stream.send("a-0 ")
+            await c.until(lambda: c.seen("a", "ai") == ["a-0 "])
+        await c.routes.handle_disconnect("a")                          # and the model sends nothing more
+        await c.ended("a")                                             # send_update is gone all the same
         return stream
     stream = asyncio.run(go())
-    assert "a" not in c.routes.client and stream.closed
-    assert c.seen("a", "ai")[:2] == ["a-0 ", "a-1 "] and "a-2 " not in c.seen("a", "ai")
-    assert not c.seen("a", "done")
+    assert stream in fake.cancelled if waiting_for == "headers" else stream.closed
+    assert "a" not in c.routes.client and not c.seen("a", "done")
+    assert "An error occurred - unable to complete." not in c.seen("a", "ai")
+
+
+@pytest.mark.parametrize("waiting_for", ["headers", "first"])
+def test_disconnect_while_the_model_is_silent_hangs_up_on_the_backend(chat, waiting_for):
+    c, fake = chat(hold=(waiting_for,))
+
+    async def go():
+        await c.connect("a"); await c.say("a", "a")
+        await reached(fake.at[waiting_for])                            # the model has the request and sends nothing
+        await c.routes.handle_disconnect("a")
+        await reached(fake.hung_up)                                    # so it can stop generating
+        await c.ended("a")
+    asyncio.run(go())
+    assert fake.finished == 0 and not fake.gave_up.is_set()
 
 
 def _png(colour):

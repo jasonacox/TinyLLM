@@ -711,7 +711,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             }
         }
         # Start continuous task to send updates
-        asyncio.create_task(send_update(session_id))
+        client[session_id]["task"] = asyncio.create_task(send_update(session_id))
 
 # Client disconnected
 @sio.on('disconnect')
@@ -719,8 +719,9 @@ async def handle_disconnect(session_id):
     debug(f"Client disconnected: {session_id}")
     # Remove client
     if session_id in client:
-        # shutdown thread
+        # shutdown thread - cancel it so it stops waiting on the LLM: the request ends and the stream is closed
         client[session_id]["stop_thread_flag"] = True
+        client[session_id]["task"].cancel()
         client.pop(session_id)
 
 # Change the LLM model
