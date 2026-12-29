@@ -514,6 +514,64 @@ def test_image_uploaded_while_a_request_is_pending_is_kept_for_the_next_message(
     assert _images(two.sent)[-1:] == [second]
 
 
+@pytest.mark.parametrize("first, waiting_for", [("my secret is 42", "headers"), ("my secret is 42", "token"), ("{start}", "token")],
+                         ids=["before-headers", "mid-reply", "during-the-greeting"])
+def test_reset_during_a_reply_keeps_the_old_answer_out_and_still_greets(fakechat, first, waiting_for):
+    c, fake = fakechat(hold=True)
+
+    async def go():
+        await c.connect("a"); await c.say("a", first)
+        await c.until(lambda: len(fake.streams) == 1)
+        old = fake.streams[0]
+        if waiting_for == "token":
+            old.headers.set(); old.send("old ")
+            await c.until(lambda: c.seen("a", "ai") == ["old "])
+        await c.say("a", "/reset")
+        old.headers.set(); old.send("answer"); old.end()               # the old reply runs to its end
+        await c.done("a")
+        await c.until(lambda: len(fake.streams) == 2)                  # then the greeting is asked for
+        new = fake.streams[1]
+        new.headers.set(); new.send("Hello!"); new.end()
+        await c.done("a", count=2)
+        ctx = c.context("a"); await c.hangup("a")
+        return new, ctx
+    new, ctx = asyncio.run(go())
+    greeting = {"role": "user", "content": c.routes.prompts["greeting"]}
+    assert new.sent[2:] == [greeting]                                  # nothing from before the reset
+    assert ctx == [greeting, {"role": "assistant", "content": "Hello!"}]
+    assert len(fake.streams) == 2
+
+
+def test_reset_while_chain_of_thought_is_thinking_drops_that_turn_and_greets(fakechat, monkeypatch):
+    c, fake = fakechat()
+
+    async def go():
+        thinking, go_on = asyncio.Event(), asyncio.Event()
+
+        async def ask_llm(query, model=None):                          # the "does this need deep thought?" check
+            thinking.set()
+            await go_on.wait()
+            return "a"
+
+        async def ask_context(messages, model=None):
+            return "deep thoughts"
+        monkeypatch.setattr(c.routes, "ask_llm", ask_llm); monkeypatch.setattr(c.routes, "ask_context", ask_context)
+        await c.connect("a"); c.routes.client["a"]["cot"] = True
+        await c.say("a", "a hard question")
+        await thinking.wait()
+        await c.say("a", "/reset")
+        go_on.set()
+        await c.until(lambda: len(fake.streams) == 1)                  # the greeting, not the question
+        fake.streams[0].send("Hello!"); fake.streams[0].end()
+        await c.done("a")
+        ctx = c.context("a"); await c.hangup("a")
+        return ctx
+    ctx = asyncio.run(go())
+    greeting = {"role": "user", "content": c.routes.prompts["greeting"]}
+    assert fake.streams[0].sent[2:] == [greeting] and len(fake.streams) == 1
+    assert ctx == [greeting, {"role": "assistant", "content": "Hello!"}]
+
+
 def test_message_flood_during_a_reply_cannot_corrupt_the_reply(fakechat):
     c, fake = fakechat()
 
