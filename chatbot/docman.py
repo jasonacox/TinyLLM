@@ -14,12 +14,14 @@ Environment Variables:
 - COLLECTIONS: Comma separated list of collections allowed (default all)
 - PORT: Port for the web server (default 8000)
 - COLLECTIONS_ADMIN: Allow users to create and delete collections (default True)
+- URL_BLOCK_PRIVATE: Refuse to import URLs on private or local addresses (default True)
+- USERNAME: Set to require a login, ASCII characters only (default none, no login)
+- PASSWORD: Password for USERNAME. Always set your own (ASCII characters only)
 
 Setup:
 - pip install fastapi uvicorn jinja2 bs4 pypdf requests lxml aiohttp
 - pip install weaviate-client pdfreader pypandoc
 - pip install python-multipart openpyxl
-- pip install passlib bcrypt
 
 Run:
 - uvicorn docman:app --reload 
@@ -30,16 +32,16 @@ TinyLLM: github.com/jasonacox/TinyLLM
 """
 
 # Import Libraries
+import base64
 import json
 import os
+import re
 import time
 import sys
 import uuid
 import datetime
 from io import BytesIO
 import logging
-
-from chatbot.app.rag.documents import Documents
 
 import requests
 import socketio
@@ -50,12 +52,12 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import FileResponse
-from passlib.context import CryptContext
 import secrets
 from contextlib import asynccontextmanager
 from pypdf import PdfReader
 
 from app.rag.documents import Documents
+from app.rag.fetch import UrlBlocked, fetch
 
 # TinyLLM Doc Manager Version
 from app.core.config import VERSION
@@ -120,47 +122,53 @@ async def lifespan(app: FastAPI):
 
 app.router.lifespan_context = lifespan
 
-# Password hashing setup using Passlib
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
 # HTTP Basic authentication scheme
 security = HTTPBasic()
 
-# Helper functions to verify passwords and find users
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+if USERNAME and "PASSWORD" not in os.environ:
+    logger.warning("USERNAME is set without PASSWORD: using the public default password. Set PASSWORD.")
 
-def get_user(username: str):
-    if username == USERNAME:
-        return {"username": USERNAME, 
-                "hashed_password": pwd_context.hash(PASSWORD),}
-    return None
-
-# Authenticate a user using HTTP Basic credentials
-def authenticate_user(username: str, password: str):
-    user = get_user(username)
-    if not user or not verify_password(password, user["hashed_password"]):
-        return False
-    return user
+# Check a login, in constant time
+def valid_login(username: str, password: str) -> bool:
+    username_ok = secrets.compare_digest(username.encode(), USERNAME.encode())
+    password_ok = secrets.compare_digest(password.encode(), PASSWORD.encode())
+    return username_ok and password_ok
 
 # Dependency to check credentials
 def get_current_user(credentials: HTTPBasicCredentials = Depends(security)):
-    correct_username = False
-    correct_password = False
-    user = authenticate_user(credentials.username, credentials.password)
-    if user:
-        correct_username = secrets.compare_digest(credentials.username, user["username"])
-        correct_password = verify_password(credentials.password, user["hashed_password"])
-    if not (correct_username and correct_password):
+    if not valid_login(credentials.username, credentials.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Basic"},
         )
-    return user
+    return {"username": credentials.username}
+
+# Check the login on a socket connection. Browsers send the page's login with it.
+def valid_socket_login(env) -> bool:
+    if not USERNAME:
+        return True
+    scheme, _, encoded = env.get("HTTP_AUTHORIZATION", "").partition(" ")
+    try:
+        username, _, password = base64.b64decode(encoded).decode().partition(":")
+    except ValueError:
+        return False
+    return scheme.lower() == "basic" and valid_login(username, password)
 
 # Ensure the upload folder exists
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+# /upload always saves files as "<uuid4>.<extension>" directly inside UPLOAD_FOLDER
+UPLOAD_NAME = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\..*", re.DOTALL)
+
+# Check that a path sent by the client is a file /upload created. /embed reads and
+# deletes this file, so any other path must be refused.
+def is_uploaded_file(path):
+    name = os.path.basename(path)
+    return (UPLOAD_NAME.fullmatch(name) is not None
+            and path == os.path.join(UPLOAD_FOLDER, name)
+            and os.path.isfile(path)
+            and not os.path.islink(path))
 
 # Create list of documents in the collection
 def collection_files(collection=None):
@@ -197,14 +205,15 @@ def validate_collection(collection):
 
 # Get a title from a URL
 def get_title_from_url(url):
-    response = requests.get(url, verify=False)
+    response = fetch(url)
     if response.status_code != 200:
         return None
     content_type = response.headers.get('content-type', '')
     if 'pdf' in content_type:
         pdf_content = BytesIO(response.content)
         pdf = PdfReader(pdf_content)
-        title = pdf.metadata.get('/Title') or pdf.metadata.get('/Subject') or pdf.metadata.get('/Author') or f'PDF Document {url}'
+        info = pdf.metadata or {}
+        title = info.get('/Title') or info.get('/Subject') or info.get('/Author') or f'PDF Document {url}'
         return title
     elif 'html' in content_type:
         soup = BeautifulSoup(response.content, 'html.parser')
@@ -256,11 +265,14 @@ async def upload_file(request: Request, user: dict = Depends(get_current_user if
             buffer.write(await file.read())
     elif url:
         filename = url
-        title = url
         # Get title by pulling URL
-        response = requests.get(url, verify=False)
-        if response.status_code == 200:
-            title = get_title_from_url(url)
+        try:
+            title = get_title_from_url(url) or url
+        except UrlBlocked as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except requests.RequestException as e:
+            log(f"Unable to fetch {url}: {e}")
+            raise HTTPException(status_code=400, detail="Unable to fetch the URL.") from e
     return templates.TemplateResponse(request, "embed.html", {"request": request,
                                                      "filename": filename,
                                                      "tmp_filename": tmp_filename,
@@ -275,6 +287,9 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
     form = await request.form()
     filename = form['filename']
     tmp_filename = form['tmp_filename']
+    # tmp_filename is empty only when embedding a URL
+    if (tmp_filename or not filename.startswith("http")) and not is_uploaded_file(tmp_filename):
+        raise HTTPException(status_code=400, detail="Invalid upload")
     title = form['title']
     collection = form['collection']
     chunk_size = int(form['chunk_size']) or MAX_CHUNK_SIZE
@@ -286,7 +301,12 @@ async def embed_file(request: Request, user: dict = Depends(get_current_user if 
         chunk_size = 0
     collection = request.cookies.get('collection', collection)
     collection = validate_collection(collection)
-    documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+    try:
+        added = documents.add_file(collection, title, filename, tmp_filename, chunk_size=chunk_size)
+    except UrlBlocked as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not added and filename.startswith("http"):
+        raise HTTPException(status_code=400, detail="Nothing was imported: unable to read the URL.")
     # Delete the temporary file
     if tmp_filename and os.path.exists(tmp_filename):
         os.remove(tmp_filename)
@@ -409,7 +429,7 @@ async def version():
 
 # Display settings and stats
 @app.get("/stats")
-async def home(request: Request):
+async def home(request: Request, user: dict = Depends(get_current_user if USERNAME else lambda: {"username": "nobody"})):
     global stats, client
     collection = request.cookies.get('collection')
     collection = validate_collection(collection)
@@ -462,7 +482,9 @@ app.mount("/", socket_app)  # Here we mount socket app to main fastapi app
 
 # Client connected - start thread to send updates
 @sio.on('connect')
-async def handle_connect(session_id, env):
+async def handle_connect(session_id, env, auth=None):
+    if not valid_socket_login(env):
+        return False  # refuse the connection
     await sio.emit('connected', {'data': f'Connected to TinyLLM Document Manager {VERSION}',
                                  'version': VERSION}, room=session_id)
     if session_id in client:

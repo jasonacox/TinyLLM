@@ -10,7 +10,7 @@ github.com/jasonacox/TinyLLM
 """
 
 # Version of the TinyLLM (Major, Minor, Patch)
-VERSION = "v0.16.6"
+VERSION = "v0.16.8"
 
 # Imports
 import os
@@ -41,6 +41,8 @@ MYMODEL = os.environ.get("LLM_MODEL", "models/7B/gguf-model.bin")           # Pi
 TEMPERATURE = float(os.environ.get("TEMPERATURE", 0.0))                     # LLM temperature
 USE_SYSTEM = os.environ.get("USE_SYSTEM", "false").lower() == "true"        # Use system in chat prompt if True
 EXTRA_BODY = os.environ.get("EXTRA_BODY", None)                             # Extra body parameters for OpenAI API
+KEEP_ALIVE = os.environ.get("KEEP_ALIVE", None)                             # Ollama keep_alive for the active model, e.g. -1 (forever) or 30m — pins it resident
+OLLAMA_API = os.environ.get("OLLAMA_API", None)                             # Optional - Ollama native API base (e.g. http://localhost:11434); derived from OPENAI_API_BASE if unset
 
 # LiteLLM Proxy Settings
 LITELLM_PROXY = os.environ.get("LITELLM_PROXY", None)                       # Optional - LITELLM Proxy URL
@@ -87,10 +89,9 @@ IMAGE_EDIT_NOISE = float(os.environ.get("IMAGE_EDIT_NOISE", 0.35))          # De
 # OpenAI specific settings
 OPENAI_IMAGE_API_KEY = os.environ.get("OPENAI_IMAGE_API_KEY", "")           # Dedicated OpenAI API key for image generation
 OPENAI_IMAGE_API_BASE = os.environ.get("OPENAI_IMAGE_API_BASE", "https://api.openai.com/v1")  # Dedicated OpenAI API base
-OPENAI_IMAGE_MODEL = os.environ.get("OPENAI_IMAGE_MODEL", "dall-e-3")       # OpenAI image model (dall-e-2 or dall-e-3)
+OPENAI_IMAGE_MODEL = os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-2.6-flare")  # OpenAI image model (a GPT image model)
 OPENAI_IMAGE_SIZE = os.environ.get("OPENAI_IMAGE_SIZE", "1024x1024")        # OpenAI image size
-OPENAI_IMAGE_QUALITY = os.environ.get("OPENAI_IMAGE_QUALITY", "standard")   # OpenAI image quality (standard or hd)
-OPENAI_IMAGE_STYLE = os.environ.get("OPENAI_IMAGE_STYLE", "vivid")          # OpenAI image style (vivid or natural)
+OPENAI_IMAGE_QUALITY = os.environ.get("OPENAI_IMAGE_QUALITY", "auto")       # OpenAI image quality (low, medium, high, xhigh, max or auto)
 
 # Repetition Filter Settings
 REPEAT_WINDOW = int(os.environ.get("REPEAT_WINDOW", 200))                   # Window size for repetition detection

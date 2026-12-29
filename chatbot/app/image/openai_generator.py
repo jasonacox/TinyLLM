@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-OpenAI Image Generator for generating images using OpenAI's DALL-E API.
+OpenAI Image Generator for generating images using OpenAI's GPT image models.
 
 This class provides asynchronous methods to generate images using OpenAI's 
-image generation API. It supports both DALL-E 2 and DALL-E 3 models.
+image generation API. The default model is gpt-image-2.6-flare; DALL-E 2 and
+DALL-E 3 were shut down on 12 May 2026.
 
 Author: Jason A. Cox
 2 Aug 2025
@@ -12,6 +13,7 @@ github.com/jasonacox/TinyLLM
 """
 
 import io
+import re
 import base64
 import aiohttp
 import requests
@@ -36,6 +38,24 @@ else:
     from app.core.config import log, debug
     from .base import BaseImageGenerator
 
+DEFAULT_MODEL = "gpt-image-2.6-flare"
+VALID_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"]
+STANDARD_SIZES = ["auto", "1024x1024", "1536x1024", "1024x1536"]
+
+def is_valid_size(size: str) -> bool:
+    """A standard size, or a custom WIDTHxHEIGHT: both edges multiples of 16 and at most
+    3840 px, aspect ratio 1:3 to 3:1, and 655,360 to 8,294,400 pixels in total."""
+    if size in STANDARD_SIZES:
+        return True
+    match = re.fullmatch(r"(\d+)x(\d+)", str(size))
+    if not match:
+        return False
+    width, height = int(match.group(1)), int(match.group(2))
+    return (width % 16 == 0 and height % 16 == 0
+            and max(width, height) <= 3840
+            and max(width, height) <= 3 * min(width, height)
+            and 655360 <= width * height <= 8294400)
+
 class OpenAIImageGenerator(BaseImageGenerator):
     def __init__(self, api_key: str = None, api_base: str = None,
                  model: str = None, size: str = None, 
@@ -52,16 +72,15 @@ class OpenAIImageGenerator(BaseImageGenerator):
             model (str): Model to use (defaults to OPENAI_IMAGE_MODEL env var)
             size (str): Image size (defaults to OPENAI_IMAGE_SIZE env var)
             quality (str): Image quality (defaults to OPENAI_IMAGE_QUALITY env var)
-            style (str): Image style (defaults to OPENAI_IMAGE_STYLE env var)
+            style (str): Ignored; GPT image models take no style (describe it in the prompt)
             gen_timeout (int): Request timeout (defaults to IMAGE_TIMEOUT env var)
         """
         # Read from environment variables with fallbacks
         self.api_key = api_key or os.environ.get("OPENAI_IMAGE_API_KEY", "")
         self.api_base = api_base or os.environ.get("OPENAI_IMAGE_API_BASE", "https://api.openai.com/v1")
-        self.model = model or os.environ.get("OPENAI_IMAGE_MODEL", "dall-e-3")
+        self.model = model or os.environ.get("OPENAI_IMAGE_MODEL", DEFAULT_MODEL)
         self.size = size or os.environ.get("OPENAI_IMAGE_SIZE", "1024x1024")
-        self.quality = quality or os.environ.get("OPENAI_IMAGE_QUALITY", "standard")
-        self.style = style or os.environ.get("OPENAI_IMAGE_STYLE", "vivid")
+        self.quality = quality or os.environ.get("OPENAI_IMAGE_QUALITY", "auto")
         self.gen_timeout = gen_timeout or int(os.environ.get("IMAGE_TIMEOUT", "300"))
         
         # Always ensure we're using the actual OpenAI API
@@ -78,20 +97,26 @@ class OpenAIImageGenerator(BaseImageGenerator):
         
         super().__init__(
             api_key=self.api_key, api_base=self.api_base, model=self.model, size=self.size,
-            quality=self.quality, style=self.style, gen_timeout=self.gen_timeout
+            quality=self.quality, gen_timeout=self.gen_timeout
         )
         
-        # Validate model and size combination
-        if self.model == "dall-e-2":
-            valid_sizes = ["256x256", "512x512", "1024x1024"]
-            if self.size not in valid_sizes:
-                log(f"Warning: Size {self.size} not valid for DALL-E 2. Using 1024x1024")
-                self.size = "1024x1024"
-        elif self.model == "dall-e-3":
-            valid_sizes = ["1024x1024", "1792x1024", "1024x1792"]
-            if self.size not in valid_sizes:
-                log(f"Warning: Size {self.size} not valid for DALL-E 3. Using 1024x1024")
-                self.size = "1024x1024"
+        # Validate model, size and quality for the GPT image models
+        if style or os.environ.get("OPENAI_IMAGE_STYLE"):
+            log("Note: OPENAI_IMAGE_STYLE is ignored; GPT image models take no style, so describe it in the prompt")
+        self.model, self.size, self.quality = self._validate(self.model, self.size, self.quality)
+
+    def _validate(self, model, size, quality):
+        """Return a model, size and quality the GPT image models accept, logging any fallback."""
+        if str(model).startswith("dall-e"):
+            log(f"Warning: {model} was shut down on 12 May 2026. Using {DEFAULT_MODEL}")
+            model = DEFAULT_MODEL
+        if not is_valid_size(size):
+            log(f"Warning: Size {size} not valid for GPT image models. Using 1024x1024")
+            size = "1024x1024"
+        if quality not in VALID_QUALITIES:
+            log(f"Warning: Quality {quality} not valid for GPT image models (standard and hd were DALL-E only). Using auto")
+            quality = "auto"
+        return model, size, quality
 
     def get_provider_name(self) -> str:
         """Get the name of the image generation provider."""
@@ -122,24 +147,19 @@ class OpenAIImageGenerator(BaseImageGenerator):
         
         Args:
             prompt (str): Text description of the image to generate
-            **kwargs: Optional parameters including model, size, quality, style, n
+            **kwargs: Optional parameters including model, size, quality, n
             
         Returns:
             Optional[str]: Base64 encoded image data if successful, None otherwise
         """
         # Extract parameters from kwargs with defaults
         model = kwargs.get('model', self.model)
-        size = kwargs.get('size', self.size)
-        quality = kwargs.get('quality', self.quality)
-        style = kwargs.get('style', self.style)
+        model, size, quality = self._validate(model, kwargs.get('size', self.size), kwargs.get('quality', self.quality))
         n = kwargs.get('n', 1)
         
-        # Validate n parameter based on model
-        if model == "dall-e-3" and n > 1:
-            log("DALL-E 3 only supports generating 1 image at a time. Setting n=1")
-            n = 1
-        elif model == "dall-e-2" and n > 10:
-            log("DALL-E 2 supports maximum 10 images. Setting n=10")
+        # Validate n parameter
+        if n > 10:
+            log("GPT image models support maximum 10 images. Setting n=10")
             n = 10
 
         headers = {
@@ -152,13 +172,9 @@ class OpenAIImageGenerator(BaseImageGenerator):
             "prompt": prompt,
             "n": n,
             "size": size,
-            "response_format": "b64_json"  # Get base64 encoded images
+            "quality": quality
         }
-
-        # Add DALL-E 3 specific parameters
-        if model == "dall-e-3":
-            data["quality"] = quality
-            data["style"] = style
+        # GPT image models always return b64_json and do not accept response_format or style
 
         try:
             async with aiohttp.ClientSession() as session:

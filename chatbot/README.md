@@ -67,6 +67,8 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `TEMPERATURE`           | 0.0                                      | LLM temperature (creativity) |
 | `USE_SYSTEM`            | false                                    | Use system prompt in chat if true |
 | `EXTRA_BODY`            |                                          | Extra body parameters for OpenAI API (JSON) |
+| `KEEP_ALIVE`            |                                          | Ollama keep_alive for the active model, e.g. `-1` (forever) or `30m`; pins it resident at startup and on `/model` |
+| `OLLAMA_API`            | `OPENAI_API_BASE` without `/v1`          | Ollama native API base for residency checks |
 | `LITELLM_PROXY`         |                                          | LiteLLM Proxy URL (optional) |
 | `LITELLM_KEY`           |                                          | LiteLLM Secret Key (optional) |
 | `PORT`                  | 5000                                     | Port for chatbot server |
@@ -93,10 +95,10 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `IMAGE_STEPS`           | 20                                       | Steps for SwarmUI image generation |
 | `IMAGE_SEED`            | -1                                       | Seed for SwarmUI image generation |
 | `IMAGE_TIMEOUT`         | 300                                      | Timeout for image generation (seconds) |
-| `OPENAI_IMAGE_MODEL`    | dall-e-3                                 | OpenAI image model (dall-e-2 or dall-e-3) |
-| `OPENAI_IMAGE_SIZE`     | 1024x1024                                | OpenAI image size |
-| `OPENAI_IMAGE_QUALITY`  | standard                                 | OpenAI image quality (standard or hd) |
-| `OPENAI_IMAGE_STYLE`    | vivid                                    | OpenAI image style (vivid or natural) |
+| `OPENAI_IMAGE_API_KEY`  |                                          | OpenAI API key for image generation, required when `IMAGE_PROVIDER` is openai (`OPENAI_API_KEY` is not used for this) |
+| `OPENAI_IMAGE_MODEL`    | gpt-image-2.6-flare                      | OpenAI image model (dall-e-2 and dall-e-3 were shut down on 12 May 2026) |
+| `OPENAI_IMAGE_SIZE`     | 1024x1024                                | OpenAI image size (see [IMAGE_CONFIG.md](IMAGE_CONFIG.md)) |
+| `OPENAI_IMAGE_QUALITY`  | auto                                     | OpenAI image quality (low, medium, high, xhigh, max or auto) |
 | `IMAGE_WIDTH`           | 1024                                     | Image width |
 | `IMAGE_HEIGHT`          | 1024                                     | Image height |
 | `REPEAT_WINDOW`         | 200                                      | Window size for repetition detection |
@@ -265,7 +267,7 @@ See the [rag](../rag/) for more details about RAG.
 The chatbot supports image generation through two providers:
 
 1. **SwarmUI** (default) - Local image generation using Stable Diffusion models
-2. **OpenAI** - Cloud-based image generation using DALL-E models
+2. **OpenAI** - Cloud-based image generation using GPT image models
 
 #### SwarmUI Configuration
 
@@ -279,8 +281,8 @@ export IMAGE_MODEL="OfficialStableDiffusion/sd_xl_base_1.0"
 
 ```bash
 export IMAGE_PROVIDER="openai"
-export OPENAI_API_KEY="your-openai-api-key"
-export OPENAI_IMAGE_MODEL="dall-e-3"
+export OPENAI_IMAGE_API_KEY="your-openai-api-key"
+export OPENAI_IMAGE_MODEL="gpt-image-2.6-flare"
 ```
 
 See [IMAGE_CONFIG.md](IMAGE_CONFIG.md) for complete configuration options.
@@ -368,6 +370,9 @@ Below are the main environment variables for the Document Manager (Weaviate):
 | `COLLECTIONS`         | all               | Comma separated list of collections allowed |
 | `PORT`                | 8000              | Port for the web server |
 | `COLLECTIONS_ADMIN`   | true              | Allow users to create and delete collections |
+| `URL_BLOCK_PRIVATE`   | true              | Refuse to import URLs on private or local addresses. Set `false` to import from your own network, or if only your proxy can resolve names |
+| `USERNAME`            |                   | Set to require a login. Without it, anyone who can reach the port has full access |
+| `PASSWORD`            |                   | Password for `USERNAME`. Always set your own. Both accept ASCII characters only |
 | `WEAVIATE_HOST`       | localhost         | Weaviate host |
 | `WEAVIATE_GRPC_HOST`  | localhost         | Weaviate gRPC host |
 | `WEAVIATE_PORT`       | 8080              | Weaviate port |
@@ -407,6 +412,8 @@ docker run \
     --restart unless-stopped \
     jasonacox/docman
 ```
+The Document Manager has no login by default. Unless only you can reach port 5001, add `-e USERNAME="..."` and `-e PASSWORD="..."` to the command above.
+
 Note - You can restrict collections by providing the environmental variable `COLLECTIONS` to a string of comma separated collection names.
 
 ### Usage
