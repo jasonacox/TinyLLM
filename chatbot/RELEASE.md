@@ -11,6 +11,7 @@ This is the first new `jasonacox/chatbot` image since 0.16.6. 0.16.7 and 0.16.8 
 * OpenAI images work again. OpenAI shut down `dall-e-2` and `dall-e-3` on 12 May 2026, so `/image` failed with the default settings. The default is now `gpt-image-2.6-flare`. By @samarthputhraya in https://github.com/jasonacox/TinyLLM/pull/60
     - You don't have to change your settings: old DALL-E model, size and quality values fall back to supported ones with a warning in the log. `OPENAI_IMAGE_STYLE` is ignored, so describe the style in the prompt.
     - The image documentation now names the right key, `OPENAI_IMAGE_API_KEY`.
+    - `DEBUG=true` no longer writes that key to the log.
 * Resident models (Ollama): the model list shows which models are loaded (●) and which would have to load first (○). Set `KEEP_ALIVE`, e.g. `-1` (forever) or `30m`, to keep the chatbot's model loaded. By @kochj23 in https://github.com/jasonacox/TinyLLM/pull/35
     - `OLLAMA_API` sets Ollama's address if it can't be derived from `OPENAI_API_BASE`.
 * `/repeat off` now also applies while a reply is streaming. By @kochj23 in https://github.com/jasonacox/TinyLLM/pull/43

@@ -118,3 +118,14 @@ def test_dalle_model_kwarg_falls_back(env, model, expected):
     g = m.OpenAIImageGenerator(api_key="sk-test")
     assert asyncio.run(g.generate("a red circle", model=model)) == "aGVsbG8="
     assert sent["body"]["model"] == expected
+
+
+def test_connection_check_does_not_log_the_key(env):
+    m = _module()
+    logged = []
+    for name in ("log", "debug"):
+        env.setattr(m, name, lambda text: logged.append(str(text)))
+    env.setattr(m.requests, "get", lambda *args, **kwargs: type("Response", (), {"status_code": 200})())
+    assert m.OpenAIImageGenerator(api_key="sk-secret").test_connection()
+    assert any("gpt-image-2.6-flare" in line for line in logged)
+    assert not any("sk-secret" in line for line in logged)
