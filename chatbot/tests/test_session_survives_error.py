@@ -4,14 +4,15 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 CHATBOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CHATBOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("OPENAI_API_BASE", "http://127.0.0.1:1/v1")      # never a real server during import
 os.environ.setdefault("PROMPT_FILE", str(CHATBOT / ".pytest-prompts.json"))
+from conftest import FakeStream   # noqa: E402
 
 
 def _routes():
@@ -33,7 +34,7 @@ def test_first_prompt_error_does_not_kill_session(monkeypatch):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("LLM unavailable")       # e.g. LLMError after retries are exhausted
-        return iter([SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])])
+        return FakeStream("hi")
 
     monkeypatch.setattr(routes.sio, "emit", emit)
     monkeypatch.setattr(routes, "ask", flaky_ask)

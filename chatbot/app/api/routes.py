@@ -333,7 +333,7 @@ async def alert(data: dict):
 # Return list of available models
 @app.get('/models')
 async def list_models():
-    return get_models()
+    return await asyncio.to_thread(get_models)           # /v1/models is a blocking request; keep it off the loop
 
 @app.get('/models/detail')
 async def list_models_detail():
@@ -540,6 +540,9 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                 if client[session_id]["prompt"] == "":
                     await sio.sleep(0.1)
                 else:
+                    # This turn's prompt - /reset sets "reset" if it runs before the reply is complete
+                    prompt = client[session_id]["prompt"]
+                    client[session_id]["reset"] = False
                     # Check to see of CoT is enabled but not while processing a file/image
                     client_cot = client[session_id]["cot"]
                     client_image_data = client[session_id]["image_data"]
@@ -547,16 +550,16 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                     if client_cot and not client_image_data and client_visible:
                         try:
                             # Remember original prompt
-                            client[session_id]["cot_prompt"] = client[session_id]["prompt"]
+                            client[session_id]["cot_prompt"] = prompt
                             # Check to see if the prompt needs COT processing
-                            cot_check = expand_prompt(prompts["chain_of_thought_check"], {"prompt": client[session_id]["prompt"]})
+                            cot_check = expand_prompt(prompts["chain_of_thought_check"], {"prompt": prompt})
                             debug("Running CoT check")
                             # Ask LLM for answers
                             response = await ask_llm(cot_check, model=client[session_id]["model"])
                             if "a" in response.lower() or "d" in response.lower() or client[session_id]["cot_always"]:
                                 debug("Running deep thinking CoT to answer")
                                 # Build prompt for Chain of Thought and create copy of context
-                                cot_prompt = expand_prompt(prompts["chain_of_thought"], {"prompt": client[session_id]["prompt"]})
+                                cot_prompt = expand_prompt(prompts["chain_of_thought"], {"prompt": prompt})
                                 temp_context = client[session_id]["context"].copy()
                                 temp_context.append({"role": "user", "content": cot_prompt})
                                 # Send thinking status to client and ask LLM for answer
@@ -566,22 +569,25 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                                 # Load request for CoT conclusion into conversational thread
                                 cot_prompt = expand_prompt(prompts["chain_of_thought_summary"], {"context_str": answer,
                                                                                                 "prompt": client[session_id]["cot_prompt"]})
-                                client[session_id]["prompt"] = cot_prompt
+                                prompt = cot_prompt
                         except Exception as erro:
                             log(f"CoT error - continuing with original prompt: {erro}")
                             await sio.emit('update', {'update': '\n\n', 'voice': 'ai'},room=session_id)
                     else:
                         client_cot = False
+                    if client[session_id]["reset"]:
+                        continue            # /reset arrived while CoT was thinking - drop this turn, answer the greeting
                     # Defined before ask() so the debug log below works when ask() raises
                     completion_text = ''
+                    response = False
                     try:
                         # Ask LLM for answers
-                        response= await ask(client[session_id]["prompt"],session_id, sio)
+                        response= await ask(prompt, session_id, sio)
                         tokens = 0
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
                         stime = time.time()
-                        for event in response:
+                        async for event in response:
                             event_text = event.choices[0].delta.content
                             # check for no tokens or a string just full of nany number of newlines only
                             if tokens == 0 and event_text and event_text.strip() == "":
@@ -637,7 +643,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                             client[session_id]["document_request"]["content_ready"] = True
                             await handle_document_generation(session_id, completion_text)
                         
-                        if not ONESHOT:
+                        if not ONESHOT and not client[session_id]["reset"]:
                             # If COT mode replace CoT context in conversation thread with user prompt
                             if client_cot:
                                 client[session_id]["context"].pop()
@@ -650,9 +656,15 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         await sio.emit('update', {'update': 'An error occurred - unable to complete.', 'voice': 'ai'},room=session_id)
                         # Reset context
                         client[session_id]["context"] = base_prompt()
+                    finally:
+                        # Hang up on the LLM if the reply ended early (repeating text, error, client gone)
+                        if response:
+                            await response.close()
                     # Signal response is done
                     await sio.emit('update', {'update': '', 'voice': 'done'},room=session_id)
-                    client[session_id]["prompt"] = ''
+                    # After a /reset the prompt is the greeting, still to be answered
+                    if not client[session_id]["reset"]:
+                        client[session_id]["prompt"] = ''
                     debug(f"LLM -> client [{session_id}]: {completion_text}")
         except KeyError:
             debug(f"Thread ended: {session_id}")
@@ -692,6 +704,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             "internet": WEB_SEARCH,
             "intent": INTENT_ROUTER,
             "repeat_detect": True,
+            "reset": False,
             "document_request": {
                 "type": None,           # pdf, word, excel, powerpoint
                 "original_prompt": "",  # original user request
@@ -700,7 +713,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             }
         }
         # Start continuous task to send updates
-        asyncio.create_task(send_update(session_id))
+        client[session_id]["task"] = asyncio.create_task(send_update(session_id))
 
 # Client disconnected
 @sio.on('disconnect')
@@ -708,8 +721,9 @@ async def handle_disconnect(session_id):
     debug(f"Client disconnected: {session_id}")
     # Remove client
     if session_id in client:
-        # shutdown thread
+        # shutdown thread - cancel it so it stops waiting on the LLM: the request ends and the stream is closed
         client[session_id]["stop_thread_flag"] = True
+        client[session_id]["task"].cancel()
         client.pop(session_id)
 
 # Change the LLM model
@@ -871,8 +885,10 @@ async def handle_repeat_command(session_id, p):
     client[session_id]["prompt"] = ''
 
 async def reset_context(session_id):
-    client[session_id]["context"] = base_prompt()
     await sio.emit('update', {'update': '[Memory Reset]', 'voice': 'user'}, room=session_id)
+    # No await from here on: a reply still in progress sees the new context, the flag and the greeting together
+    client[session_id]["context"] = base_prompt()
+    client[session_id]["reset"] = True      # that reply must not be added to the new context, nor clear the greeting
     client[session_id]["prompt"] = prompts["greeting"]
     client[session_id]["visible"] = False
 

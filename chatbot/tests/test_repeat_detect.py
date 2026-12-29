@@ -5,14 +5,15 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 CHATBOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CHATBOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("OPENAI_API_BASE", "http://127.0.0.1:1/v1")      # never a real server during import
 os.environ.setdefault("PROMPT_FILE", str(CHATBOT / ".pytest-prompts.json"))
+from conftest import FakeStream   # noqa: E402
 
 
 def _routes():
@@ -20,10 +21,6 @@ def _routes():
         pytest.importorskip(dep)
     from app.api import routes
     return routes
-
-
-def _chunk(text):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
 
 
 def _run_stream(routes, monkeypatch, repeat_detect):
@@ -37,7 +34,7 @@ def _run_stream(routes, monkeypatch, repeat_detect):
     tokens = ["la la la. "] * 300
 
     async def fake_ask(prompt, sid, sio):
-        return iter([_chunk(t) for t in tokens])
+        return FakeStream(*tokens)
 
     monkeypatch.setattr(routes.sio, "emit", emit)
     monkeypatch.setattr(routes, "ask", fake_ask)
