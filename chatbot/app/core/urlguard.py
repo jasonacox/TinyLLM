@@ -115,15 +115,28 @@ def _address_refusal(ip):
         return "private address"
     return None
 
+# Function - Parse an address, without its zone id ("fe80::1%eth0"): the zone does not change which address it is
+def _address(text):
+    return ipaddress.ip_address(text.split("%")[0])
+
+# Function - What the deny list compares: the address and the IPv4 address it carries
+def _spellings(ip):
+    return {str(ip), str(_inner(ip) or ip)}
+
 # Function - Check one resolved address for a host
 def check_address(host, address):
     try:
-        ip = ipaddress.ip_address(address)
+        ip = _address(address)
     except ValueError as erro:
         raise UrlBlocked(f"{host}: unusable address") from erro
-    # A denied IPv4 address is also denied when it is carried inside an IPv6 address
-    spellings = {str(ip), str(_inner(ip) or ip)}
-    reason = "denied address" if spellings.intersection(_hosts("URL_DENY_HOSTS")) else _address_refusal(ip)
+    # A denied IPv4 address is denied inside an IPv6 address too, whichever of the two the entry is written as
+    denied = set()
+    for entry in _hosts("URL_DENY_HOSTS"):
+        try:
+            denied |= _spellings(_address(entry))
+        except ValueError:
+            pass                        # A name, which check_url compares
+    reason = "denied address" if _spellings(ip) & denied else _address_refusal(ip)
     if reason:
         raise UrlBlocked(f"{host}: {reason}")
 

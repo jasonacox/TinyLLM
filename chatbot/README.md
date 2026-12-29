@@ -281,7 +281,7 @@ Setting `URL_BLOCK_PRIVATE=true`, `URL_ALLOW_HOSTS`, `URL_DENY_HOSTS`, `URL_MAX_
 * re-checks every redirect hop, and caps redirects, body size (after decompression) and total time (30 seconds)
 * decodes gzip and deflate responses itself, stopping at the size cap, and refuses any other `Content-Encoding`
 
-Entries in `URL_ALLOW_HOSTS` and `URL_DENY_HOSTS` may be written in Unicode or punycode (`bücher.example` or `xn--bcher-kva.example`). A denied IPv4 address is also refused when it is written as, or a name resolves to, an IPv4-mapped, 6to4 or NAT64 IPv6 address.
+Entries in `URL_ALLOW_HOSTS` and `URL_DENY_HOSTS` may be written in Unicode or punycode (`bücher.example` or `xn--bcher-kva.example`). A denied IPv4 address is also refused when it is written as, or a name resolves to, an IPv4-mapped, 6to4 or NAT64 IPv6 address, and a deny entry written in one of those forms also denies the IPv4 address. An IPv6 zone id (`%eth0`) does not change which address is checked.
 
 `URL_BLOCK_PRIVATE=true` additionally refuses loopback, RFC1918, IPv6 ULA, CGNAT and any other non-global address. A refused URL shows the usual `[ERROR: Unable to read URL]` and the reason is logged.
 

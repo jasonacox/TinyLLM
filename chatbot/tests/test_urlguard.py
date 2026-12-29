@@ -30,7 +30,7 @@ PACK = {"gzip": gzip.compress, "deflate": zlib.compress, "deflate without the zl
 
 class FakeWeb:
     """Loopback web server: pages, redirects (/redir?<target>), oversize bodies, a slow page. Records every path hit."""
-    def __init__(self):
+    def __init__(self, host="127.0.0.1"):
         self.hits = []
         self.accept = []                                    # Accept-Encoding of every request
         self.packed = {}                                    # path -> (body, Content-Encoding), set by a test
@@ -82,7 +82,8 @@ class FakeWeb:
                     return self._send(200, b"\x00\x01", "application/octet-stream")
                 return self._send(500, b"boom")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.httpd = type("Server", (ThreadingHTTPServer,), {"address_family": family})((host, 0), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
@@ -397,6 +398,53 @@ def test_a_denied_ipv4_address_inside_an_ipv6_address_never_gets_a_connection(we
         assert fetch(f"http://{host}:{web.port}/secret") is None, host
     assert fetch(f"{web.url}/redir?http://[::ffff:127.0.0.1]:{web.port}/secret") is None
     assert web.hits == []
+
+
+@pytest.mark.parametrize("zone", ["%251", "%25lo0", "%lo0"])
+def test_a_zone_id_does_not_hide_a_denied_or_refused_address(monkeypatch, dns, zone):
+    monkeypatch.setenv("URL_DENY_HOSTS", "::1, 2606:4700::1111")
+    assert blocked(f"http://[::1{zone}]/") and blocked(f"http://[2606:4700::1111{zone}]/")
+    assert urlguard.check_url(f"http://[2606:4700::1112{zone}]/")              # the address next to it is not denied
+    dns["zoned.test"] = [["2606:4700::1111%1"]]
+    with pytest.raises(urlguard.UrlBlocked):
+        asyncio.run(urlguard.GuardResolver().resolve("zoned.test", 80))
+    monkeypatch.setenv("URL_DENY_HOSTS", "2606:4700::1111%1")                 # a zone in the entry does not matter either
+    assert blocked("http://[2606:4700::1111]/") and blocked(f"http://[2606:4700::1111{zone}]/")
+    monkeypatch.delenv("URL_DENY_HOSTS"); monkeypatch.setenv("URL_MAX_REDIRECTS", "5")
+    assert urlguard.check_url(f"http://[::1{zone}]/")                         # loopback is fine until private is blocked
+    for host in ("fe80::1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "ff02::1", "::"):
+        assert blocked(f"http://[{host}{zone}]/")                             # always refused, zone or not
+    monkeypatch.setenv("URL_BLOCK_PRIVATE", "true")
+    for host in ("::1", "fd00::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "2002:7f00:1::"):
+        assert blocked(f"http://[{host}{zone}]/")
+
+
+def test_a_zoned_spelling_of_a_denied_address_never_gets_a_connection(monkeypatch):
+    try:
+        web6 = FakeWeb("::1")
+    except OSError:
+        pytest.skip("no IPv6 loopback on this machine")
+    try:
+        assert fetch(f"http://[::1]:{web6.port}/secret") == SECRET.decode()  # reachable while the guard is off
+        web6.hits.clear(); monkeypatch.setenv("URL_DENY_HOSTS", "::1")
+        for zone in ("", "%251", "%25" + socket.if_indextoname(1)):
+            assert fetch(f"http://[::1{zone}]:{web6.port}/secret") is None, zone
+        assert web6.hits == []
+    finally:
+        web6.close()
+
+
+@pytest.mark.parametrize("entry", ["::ffff:127.0.0.1", "[::ffff:7f00:1]", "0:0:0:0:0:ffff:7f00:1", "::ffff:127.0.0.1%1",
+                                   "64:ff9b::7f00:1", "2002:7f00:1::"])
+def test_a_deny_entry_that_carries_an_ipv4_address_also_denies_that_address(web, monkeypatch, dns, entry):
+    monkeypatch.setenv("URL_DENY_HOSTS", entry)
+    for url in ("http://127.0.0.1/", "http://[::ffff:127.0.0.1]/", "http://[64:ff9b::7f00:1]/", "http://[2002:7f00:1::]/"):
+        assert blocked(url)
+    assert urlguard.check_url("http://127.0.0.2/") and urlguard.check_url("http://[::ffff:127.0.0.2]/")
+    dns["plain.test"] = [["127.0.0.1"]]
+    with pytest.raises(urlguard.UrlBlocked):
+        asyncio.run(urlguard.GuardResolver().resolve("plain.test", 80))
+    assert fetch(web.url + "/secret") is None and web.hits == []
 
 
 @pytest.mark.parametrize("value", [", ,", ",", " , ", ",,,", "*", ".", "*., ."])
