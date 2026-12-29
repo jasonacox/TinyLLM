@@ -16,6 +16,7 @@ This is the first new `jasonacox/chatbot` image since 0.16.6. 0.16.7 and 0.16.8 
     - `OLLAMA_API` sets Ollama's address if it can't be derived from `OPENAI_API_BASE`.
 * `/repeat off` now also applies while a reply is streaming. By @kochj23 in https://github.com/jasonacox/TinyLLM/pull/43
 * A chat session now survives an error from the LLM. Before, it stopped answering until the page was reloaded. By @kochj23 in https://github.com/jasonacox/TinyLLM/pull/44
+* If the LLM rejects an image, the chatbot now removes it from the chat and tells you. Before, it could be sent again with every message, so each one failed. By @jasonacox-sam in https://github.com/jasonacox/TinyLLM/pull/63
 
 ## 0.16.8 - DocMan URL Import Security Fix
 
