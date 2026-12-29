@@ -245,7 +245,7 @@ Some RAG (Retrieval Augmented Generation) features including:
 ```
 /reset                                  # Reset session
 /version                                # Display chatbot version
-/sessions                               # Display current sessions
+/sessions                               # List current sessions by short label (not session ID)
 /news                                   # List top 10 headlines from current news
 /stock [company]                        # Display stock symbol and current price
 /weather [location]                     # Provide current weather conditions
