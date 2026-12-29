@@ -50,7 +50,7 @@ from app.core.config import (log, debug, stats, VERSION, API_KEY, API_BASE, LITE
                         IMAGE_WIDTH, IMAGE_HEIGHT, IMAGE_CFGSCALE, IMAGE_STEPS,
                         IMAGE_SEED, IMAGE_TIMEOUT, OPENAI_IMAGE_API_KEY, OPENAI_IMAGE_API_BASE,
                         OPENAI_IMAGE_MODEL, OPENAI_IMAGE_SIZE,
-                        OPENAI_IMAGE_QUALITY, OPENAI_IMAGE_STYLE, baseprompt, REPEAT_WINDOW, REPEAT_COUNT)
+                        OPENAI_IMAGE_QUALITY, baseprompt, REPEAT_WINDOW, REPEAT_COUNT)
 from app.rag.rag import (rag_documents, get_weather, get_stock, get_news,
                         extract_text_from_url, query_index)
 from app.core.llm import (client, get_models, get_models_detail, warm_model_background, ask, ask_llm, ask_llm_intent, ask_context)
@@ -86,7 +86,7 @@ def create_configured_image_generator():
         if not image_gen.test_connection():
             log("OpenAI image generator not available - check OPENAI_IMAGE_API_KEY environment variable")
             return None
-        log(f"OpenAI image generator activated - Model: {OPENAI_IMAGE_MODEL}")
+        log(f"OpenAI image generator activated - Model: {image_gen.model}")
         return image_gen
     else:  # Default to SwarmUI
         log(f"Initializing SwarmUI image generator at: {SWARMUI}")
@@ -584,10 +584,11 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                             await sio.emit('update', {'update': '\n\n', 'voice': 'ai'},room=session_id)
                     else:
                         client_cot = False
+                    # Defined before ask() so the debug log below works when ask() raises
+                    completion_text = ''
                     try:
                         # Ask LLM for answers
                         response= await ask(client[session_id]["prompt"],session_id, sio)
-                        completion_text = ''
                         tokens = 0
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
@@ -602,7 +603,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                                 completion_text += chunk
                                 tokens += 1
                                 # Check for repeating text
-                                if await is_repeating_exact(completion_text):
+                                if await is_repeating_exact(completion_text, session_id):
                                     debug(f"Repeating text detected - ending - {completion_text}")
                                     await sio.emit('update', {'update': '[Repeating Text Detected - Ending]', 'voice': 'user'},room=session_id)
                                     break

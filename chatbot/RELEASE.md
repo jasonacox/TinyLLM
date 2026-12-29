@@ -4,6 +4,25 @@
 
 The TinyLLM Chatbot docker container is available at: [jasonacox/chatbot](https://hub.docker.com/r/jasonacox/chatbot).
 
+## 0.16.8 - DocMan URL Import Security Fix
+
+**If you run the Document Manager (`jasonacox/docman`), upgrade now.** Every earlier version is affected.
+
+* DocMan - Security: importing a URL can no longer reach private or local addresses. Before, anyone who could use the Document Manager could read pages inside your network through it (GHSA-px68-9w3j-7mhw). This covers redirects and host names that resolve to private addresses.
+* **Changed:** to import pages from your own network, set `URL_BLOCK_PRIVATE=false`. Only do this if you trust everyone who can reach the Document Manager. Link-local addresses (169.254.x.x and fe80::), which most cloud metadata services use, stay blocked.
+* DocMan - HTTPS certificates are now checked when reading a page's title, as they already were for the import itself.
+* If the Document Manager uses a proxy, names that only the proxy can resolve are refused unless `URL_BLOCK_PRIVATE=false`. The proxy should refuse private addresses itself.
+* DocMan - The page now shows why an upload was refused, a URL that could not be imported is no longer reported as a success, a site that does not answer no longer hangs the server, and each import fetches the page once less.
+
+## 0.16.7 - DocMan Security Fix
+
+**If you run the Document Manager (`jasonacox/docman`), upgrade now.** Every earlier version is affected.
+
+* DocMan - Security: `/embed` only accepts files that were uploaded through the Document Manager. Before, anyone who could reach its port could read text files on the server and delete files (GHSA-jmwg-3h42-pr63). Thanks to @kayrastos for the report and the patch.
+* DocMan - Security: with `USERNAME` set, `/stats` and the live updates now need the login too. Tools that read `/stats` must send it.
+* DocMan - Passwords longer than 72 bytes work, and a warning is logged when `USERNAME` is set without `PASSWORD`.
+* DocMan - Fixed the Docker image, which did not start when built from recent code.
+
 ## 0.16.6 - UI Enhancements and Intent Router Improvements
 
 * Added download button for generated and uploaded images with hover-to-reveal functionality.
