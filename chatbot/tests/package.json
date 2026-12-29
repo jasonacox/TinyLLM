@@ -1,0 +1,8 @@
+{
+  "name": "tinyllm-chatbot-tests",
+  "private": true,
+  "description": "jsdom gives test_safe_markdown.py the DOM that DOMPurify needs (npm ci, then pytest chatbot/tests -q)",
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}
