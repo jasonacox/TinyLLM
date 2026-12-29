@@ -498,20 +498,6 @@ async def download_document(filename: str):
 # Mount the SocketIO app at the root - this must be last to avoid intercepting other routes
 app.mount("/", socket_app)
 
-# Helper function to read the (synchronous) LLM token stream without blocking the event loop
-_STREAM_END = object()
-
-async def stream_events(response):
-    """Yield the events of the stream returned by ask(). Each one is pulled on a worker thread, so a
-    model that is slow to produce the next token stalls only this session, not the event loop."""
-    iterator = iter(response)
-    try:
-        while (event := await asyncio.to_thread(next, iterator, _STREAM_END)) is not _STREAM_END:
-            yield event
-    finally:
-        if hasattr(response, "close"):
-            response.close()                            # reader stopped early (disconnect, repeat, error): hang up on the LLM
-
 # Helper function to check for repeating text from LLM
 async def is_repeating_exact(text: str, session_id=None) -> bool:
     window = REPEAT_WINDOW
@@ -586,6 +572,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         client_cot = False
                     # Defined before ask() so the debug log below works when ask() raises
                     completion_text = ''
+                    response = False
                     try:
                         # Ask LLM for answers
                         response= await ask(client[session_id]["prompt"],session_id, sio)
@@ -593,7 +580,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         in_thinking = client[session_id]["think"]
                         # Iterate through the stream of tokens and send to client
                         stime = time.time()
-                        async for event in stream_events(response):
+                        async for event in response:
                             event_text = event.choices[0].delta.content
                             # check for no tokens or a string just full of nany number of newlines only
                             if tokens == 0 and event_text and event_text.strip() == "":
@@ -662,6 +649,10 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                         await sio.emit('update', {'update': 'An error occurred - unable to complete.', 'voice': 'ai'},room=session_id)
                         # Reset context
                         client[session_id]["context"] = base_prompt()
+                    finally:
+                        # Hang up on the LLM if the reply ended early (repeating text, error, client gone)
+                        if response:
+                            await response.close()
                     # Signal response is done
                     await sio.emit('update', {'update': '', 'voice': 'done'},room=session_id)
                     client[session_id]["prompt"] = ''

@@ -1,9 +1,43 @@
 """Fake Ollama server for chatbot tests: /api/ps, /api/generate, /v1/models.
-Runs in a thread on loopback; nothing touches a real model."""
+Runs in a thread on loopback; nothing touches a real model.
+FakeStream stands in for the token stream that ask() returns."""
+import asyncio
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+
+class FakeStream:
+    """Like the openai.AsyncStream that ask() returns: an async iterator of chunks, with close().
+    FakeStream("a", "b") is a complete reply. FakeStream() waits for the test, which sends each token
+    with send() and ends the reply with end()."""
+    def __init__(self, *tokens):
+        self.queue = asyncio.Queue()
+        self.closed = False
+        if tokens:
+            self.send(*tokens)
+            self.end()
+
+    def send(self, *tokens):
+        for token in tokens:
+            self.queue.put_nowait(token)
+
+    def end(self):
+        self.queue.put_nowait(None)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        token = await self.queue.get()
+        if token is None:
+            raise StopAsyncIteration
+        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=token))])
+
+    async def close(self):
+        self.closed = True
 
 
 class FakeOllama:

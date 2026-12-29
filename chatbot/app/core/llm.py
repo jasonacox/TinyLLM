@@ -249,9 +249,9 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
             debug(f"context -> LLM [{sid}] = {client[sid]['context']} - model = {MYMODEL}")
 
             if not llm_stream:
-                llm_stream = openai.OpenAI(api_key=API_KEY, base_url=API_BASE, timeout=30)
+                llm_stream = openai.AsyncOpenAI(api_key=API_KEY, base_url=API_BASE, timeout=30)
 
-            response = await asyncio.to_thread(llm_stream.chat.completions.create,     # blocking request: keep it off the event loop
+            response = await llm_stream.chat.completions.create(
                 model=client[sid]["model"],
                 stream=True,
                 temperature=TEMPERATURE,

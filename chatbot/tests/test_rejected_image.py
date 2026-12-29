@@ -84,7 +84,7 @@ def chat(monkeypatch):
         servers.append(server)
         server.down = down
         monkeypatch.setattr(llm, "llm_stream",
-                            openai.OpenAI(api_key="x", base_url=server.url, max_retries=0, timeout=10))
+                            openai.AsyncOpenAI(api_key="x", base_url=server.url, max_retries=0, timeout=10))
         seen = []
 
         async def go():
@@ -152,19 +152,19 @@ def test_ask_leaves_no_image_in_the_history(monkeypatch, status, error, pending)
             said.append(data)
 
     image = [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,SU1H"}}]
-    monkeypatch.setattr(llm, "llm_stream", openai.OpenAI(api_key="x", base_url=server.url, max_retries=0, timeout=10))
+    monkeypatch.setattr(llm, "llm_stream", openai.AsyncOpenAI(api_key="x", base_url=server.url, max_retries=0, timeout=10))
     monkeypatch.setitem(llm.client, sid, {
         "context": [{"role": "system", "content": "sys"}] + ([] if pending else [{"role": "user", "content": image}]),
         "image_data": "SU1BR0U=" if pending else "", "model": "m", "remember": True})
 
     async def go():
         await llm.ask("what is this?", sid, Sio())
-        return await llm.ask("hello", sid, Sio())
+        response = await llm.ask("hello", sid, Sio())
+        assert response, "the next message was not answered"
+        return "".join([e.choices[0].delta.content async for e in response])
 
     try:
-        response = asyncio.run(go())
-        assert response, "the next message was not answered"
-        assert "".join(e.choices[0].delta.content for e in response) == "answer"
+        assert asyncio.run(go()) == "answer"
     finally:
         server.close()
     assert not _has_image(server.requests[-1])
