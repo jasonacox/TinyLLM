@@ -440,6 +440,26 @@ def test_all_backends_404_returns_the_404_not_a_503(fake_ollama):
     assert r.status_code == 404 and r.json() == {"error": "status 404"}
 
 
+@pytest.mark.parametrize("retry_after", ["7", "Wed, 21 Oct 2037 07:28:00 GMT"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_429_from_every_backend_keeps_retry_after(fake_ollama, stream, retry_after):
+    busy = {"chat_status": 429, "chat_headers": {"Retry-After": retry_after}}
+    b1, b2 = _pool(fake_ollama(**busy), fake_ollama(**busy))
+    with TestClient(tr.app) as c:
+        r = c.post("/v1/chat/completions", json={"model": "chat", "stream": stream, "messages": []})
+    assert r.status_code == 429 and r.json() == {"error": "status 429"}
+    assert r.headers.get("retry-after") == retry_after, "the client needs the backend's value, unchanged"
+    assert (b1.requests, b2.requests) == (1, 1) and (b1.inflight, b2.inflight) == (0, 0)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_429_without_retry_after_adds_none(fake_ollama, stream):
+    _pool(fake_ollama(chat_status=429))
+    with TestClient(tr.app) as c:
+        r = c.post("/v1/chat/completions", json={"model": "chat", "stream": stream, "messages": []})
+    assert r.status_code == 429 and "retry-after" not in r.headers
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_other_4xx_passes_through_without_marking_resident(fake_ollama, stream):
     (b,) = _pool(fake_ollama(loaded=[], chat_status=400))

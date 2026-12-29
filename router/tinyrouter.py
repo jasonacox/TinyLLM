@@ -305,6 +305,11 @@ async def _acquire(backends: list, exact: Optional[str], tried: list) -> Optiona
 RETRY_STATUS = (404, 429)      # model not on this backend / backend busy: another backend may still answer
 
 
+def _passthrough(r: httpx.Response) -> dict:
+    """Backend headers the client needs as sent: Retry-After says how long to wait after a 429."""
+    return {"retry-after": r.headers["retry-after"]} if "retry-after" in r.headers else {}
+
+
 def _failed(b: Backend, t0: float, why: str, unhealthy: bool = True):
     """Record a failed attempt. 404/429 pass unhealthy=False: the server is up, just not for this request."""
     b.errors += 1
@@ -340,7 +345,7 @@ async def _proxy(path: str, body: dict, requested: str, allow_stream: bool):
             else:
                 async with httpx.AsyncClient(timeout=STATE["request_timeout"]) as client:
                     r = await client.post(f"{b.url}{path}", json=payload)
-                resp = Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+                resp = Response(r.content, r.status_code, _passthrough(r), r.headers.get("content-type"))
             status = resp.status_code
             if status >= 500 or status in RETRY_STATUS:
                 _failed(b, t0, f"HTTP {status}" + (" on stream" if stream else ""), unhealthy=status >= 500)
@@ -439,7 +444,7 @@ async def _stream(b: Backend, payload: dict, t0: float, path: str = "/v1/chat/co
     try:
         resp = await client.send(client.build_request("POST", f"{b.url}{path}", json=payload), stream=True)
         if resp.status_code >= 500 or resp.status_code in RETRY_STATUS:
-            reply = Response(await resp.aread(), resp.status_code, media_type=resp.headers.get("content-type"))
+            reply = Response(await resp.aread(), resp.status_code, _passthrough(resp), resp.headers.get("content-type"))
             await client.aclose()
             return reply
         chunks = resp.aiter_bytes()
