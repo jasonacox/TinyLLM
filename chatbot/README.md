@@ -74,7 +74,7 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `PORT`                  | 5000                                     | Port for chatbot server |
 | `MAXCLIENTS`            | 1000                                     | Max concurrent clients |
 | `TOKEN`                 | secret                                   | Admin token for TinyLLM |
-| `AUTH_REQUIRED`         | false                                    | Require a signed-in user from an authenticating reverse proxy (see Sign-in and Roles) |
+| `AUTH_REQUIRED`         | false                                    | Require a signed-in user from an authenticating reverse proxy (see Sign-in and Roles). Only unset, empty or `false` is off |
 | `AUTH_ADMIN_USERS`      |                                          | Comma separated users allowed to save prompts and send alerts when `AUTH_REQUIRED` is true |
 | `AUTH_ADMIN_GROUPS`     |                                          | Comma separated groups whose members are admins |
 | `AUTH_ALLOWED_GROUPS`   |                                          | Optional comma separated groups; when set only their members may use the chatbot |
@@ -249,7 +249,9 @@ By default anyone who can reach the chatbot can use it and change its prompts, a
 
 With `AUTH_REQUIRED=true`:
 
-* Every page, API route and the socket.io connection answer `401` unless the request carries a user name from a trusted proxy. Only `/favicon.ico` is public.
+* Every page, API route and the socket.io connection answer `401` unless the request carries a user name from a trusted proxy. Three paths are let through without sign-in: `/favicon.ico`, and the probe paths `/healthz` and `/readyz`, which an orchestrator calls directly instead of through the proxy. The chatbot does not serve the two probes yet (they answer `404`); they are reserved for the health checks.
+* `AUTH_REQUIRED` is off only when it is unset, empty or `false`. Any other value turns it on, including `1`, `yes`, `on`, `0`, `no` and typos, so a misspelling cannot leave the chatbot open.
+* The socket.io connection is only signed in for the chatbot's own page: a request whose `Origin` does not match its `Host` header (host and port), or that the browser marks as coming from another site, gets `401`. The proxy must therefore pass the browser's `Host` header through unchanged (oauth2-proxy does by default; nginx needs `proxy_set_header Host $http_host;`).
 * Saving or resetting prompts (`/saveprompts`, `/resetprompts`) and `/alert` need an admin (`AUTH_ADMIN_USERS` or a member of `AUTH_ADMIN_GROUPS`); everyone else gets `403`. `/alert` still needs `TOKEN` in its body as well. If neither admin variable is set, nobody is an admin.
 * If `AUTH_ALLOWED_GROUPS` is set, users outside those groups get `403` everywhere (admins must be members too).
 * If `IDENTITY_HEADER` is not set the chatbot answers every request with `503` instead of letting everyone in.
@@ -262,7 +264,9 @@ services:
   oauth2-proxy:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0
     ports:
-      - 4180:4180                        # the only published port
+      - 4180:4180                        # the only published port. Plain HTTP: put your TLS terminator
+                                         # (load balancer / ingress) for https://chat.example.com in
+                                         # front of it and have it pass the Host header through unchanged
     environment:
       OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
       OAUTH2_PROXY_UPSTREAMS: http://chatbot:5000
