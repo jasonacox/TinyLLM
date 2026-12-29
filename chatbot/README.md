@@ -113,6 +113,10 @@ Below are the main environment variables you can set to configure the TinyLLM Ch
 | `RESULTS`               | 1                                        | Number of results to return from RAG |
 | `ALPHA_KEY`             | alpha_key                                | Alpha Vantage API Key |
 | `UPLOAD_FOLDER`         | /tmp                                     | Folder to store uploaded documents |
+| `AUDIT_LOG`             |                                          | Path of an audit log file (JSON Lines); empty disables the audit log |
+| `AUDIT_LOG_CONTENT`     | false                                    | Include prompt and response text in the audit log (default: length and SHA-256 only) |
+| `AUDIT_MAX_CHARS`       | 2000                                     | Max characters of text per audit event when `AUDIT_LOG_CONTENT` is true |
+| `AUDIT_RETENTION_DAYS`  | 90                                       | Days to keep rotated audit files (rotated daily, UTC); 0 keeps them forever |
 
 > **Note:** Most boolean settings accept `true` or `false` (case-insensitive). For more details, see the comments in `chatbot/app/core/config.py`.
 
@@ -353,6 +357,25 @@ export INTENT_ROUTER_LLM="your-fast-model-name"
 ```
 
 <img width="800" alt="image" src="https://github.com/user-attachments/assets/422a7c13-ec6f-43bb-a959-e37d0bb709ec" />
+
+#### Audit Log
+
+For shared deployments the chatbot can keep a record of who did what. It is off by default; set `AUDIT_LOG` to a file path to turn it on:
+
+```bash
+export AUDIT_LOG="/var/log/tinyllm/audit.log"
+```
+
+Each line is one JSON event: `connect`, `disconnect`, `prompt`, `response`, `tool` (news, stock, weather, image, rag, search, url, document), `model.change`, `upload`, `download`, `prompts.save`, `prompts.reset`, `alert` and `error`.
+
+```json
+{"ts": "2026-01-05T17:02:11.412+00:00", "event": "response", "user": "alice", "addr": "127.0.0.1", "session": "Jq3...", "model": "llama3:8b", "tokens": 212, "duration_ms": 4310, "chars": 953, "sha256": "9f2c..."}
+```
+
+* The text of prompts and responses is **not** written unless `AUDIT_LOG_CONTENT=true`: only its length and SHA-256. URLs are logged as host only and errors as the exception class name. API keys, tokens and URL query strings are redacted from anything that is written.
+* `user` is `anonymous` unless an authenticating reverse proxy passes the user name (`IDENTITY_HEADER`, trusted only from `TRUSTED_PROXIES`). `addr` is the connecting address; behind a trusted proxy `forwarded_for` holds the address the proxy reported.
+* The file is created with mode `0600`, rotated daily at midnight UTC (`audit.log.YYYY-MM-DD`) and rotated files older than `AUDIT_RETENTION_DAYS` are deleted at rotation.
+* Events are written by a background thread. If the file cannot be written the problem is logged once in the chatbot log and the chat keeps working; audit events are lost until the file is writable again.
 
 ## Document Manager (Weaviate)
 
