@@ -122,6 +122,26 @@ def test_header_that_is_not_utf8_is_ignored(on):
     assert identity.from_scope(scope([("X-Forwarded-User", b"Jos\xe9")])) == identity.Identity()
 
 
+@pytest.mark.parametrize("headers", [
+    [("X-Forwarded-User", "root"), ("X-Forwarded-User", b"Jos\xe9")],          # the client's copy, then the proxy's
+    [("X-Forwarded-User", b"Jos\xe9"), ("X-Forwarded-User", "root")],
+    [("X-Forwarded-User", "root"), ("X-FORWARDED-USER", b"\xff")],
+    [("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", "admins"), ("X-Forwarded-Groups", b"caf\xe9")],
+    [("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", b"caf\xe9"), ("X-Forwarded-Groups", "admins")],
+    [("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", b"staff,\xff")]])
+def test_undecodable_identity_or_groups_header_is_not_signed_in(on, headers):
+    # dropping the copy that is not UTF-8 would leave the other one looking like the only one
+    assert identity.from_scope(scope(headers)) == identity.Identity()
+    raw = scope(headers)
+    raw["headers"] = [(k.upper(), v) for k, v in raw["headers"]]               # whatever the case of the name
+    assert identity.from_scope(raw) == identity.Identity()
+
+
+def test_undecodable_unrelated_header_does_not_sign_anyone_out(on):
+    who = identity.from_scope(scope([("X-Forwarded-User", "alice"), ("Cookie", b"\xff"), ("X-Forwarded-Userx", b"\xff")]))
+    assert who.user == "alice" and who.authenticated
+
+
 # ── functional ──────────────────────────────────────────────────────────────
 def test_spoofed_request_then_proxied_request(on):
     spoof = SimpleNamespace(scope=scope([("X-Forwarded-User", "admin")], peer="198.51.100.4"))

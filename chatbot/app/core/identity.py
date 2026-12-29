@@ -107,13 +107,19 @@ def identify(headers, peer) -> Identity:
 
 def from_scope(scope) -> Identity:
     """Identity for an ASGI http / websocket scope. The one place header bytes are decoded, so the
-    same bytes always name the same user: UTF-8, and a header that is not valid UTF-8 is ignored."""
+    same bytes always name the same user: UTF-8. An identity or groups header that is not valid UTF-8
+    makes the caller anonymous: skipping it would leave a second copy looking like the only one."""
+    asserted = (IDENTITY_HEADER.lower(), IDENTITY_GROUPS_HEADER.lower())
     pairs = []
     for key, value in (scope or {}).get("headers") or ():
         try:
-            pairs.append((key.decode("ascii"), value.decode("utf-8")))
-        except (UnicodeDecodeError, AttributeError):
-            continue
+            name = key.decode("latin-1")
+            pairs.append((name, value.decode("utf-8")))
+        except AttributeError:
+            return Identity()             # not bytes: not a header a server would hand over
+        except UnicodeDecodeError:
+            if name.lower() in asserted:
+                return Identity()
     client = (scope or {}).get("client") or ()
     return identify(pairs, client[0] if client else None)
 
