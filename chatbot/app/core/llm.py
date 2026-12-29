@@ -197,15 +197,14 @@ async def init_llm():
     if KEEP_ALIVE:
         await asyncio.to_thread(warm_model, MYMODEL)                           # off the event loop
 
-async def remove_images(sid, sio):
-    """Call when ask() gives up. If the request had an image, keep only its text and tell the user,
-    so the next message is sent without the image."""
+async def remove_images(sid, sio, image_data):
+    """Call when ask() gives up. If the request had an image (image_data, or one in the history), keep only
+    its text and tell the user, so the next message is sent without the image."""
     image_turns = [turn for turn in client[sid]["context"] if isinstance(turn.get("content"), list)]
-    if not image_turns and not client[sid]["image_data"]:
+    if not image_turns and not image_data:
         return
     for turn in image_turns:
         turn["content"] = ' '.join([x.get("text", "") for x in turn["content"]])
-    client[sid]["image_data"] = ""
     await sio.emit('update', {'update': '[The request failed, so the image was removed from this chat]', 'voice': 'user'}, room=sid)
 
 # Function - Send user prompt to LLM for streaming response
@@ -219,12 +218,16 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
 
     debug(f"Context size = {len(client[sid]['context'])}")
 
+    # Take this turn's image now: one uploaded while the request is pending is for the next message
+    image_data = client[sid]["image_data"]
+    client[sid]["image_data"] = ""
+
     for attempt in range(max_retries):
         try:
             if ONESHOT:
                 client[sid]["context"] = base_prompt()
 
-            if client[sid]["image_data"]:
+            if image_data:
                 image_count = 0
                 for turn in reversed(client[sid]["context"]):
                     if "content" in turn and isinstance(turn["content"], list):
@@ -239,7 +242,7 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{client[sid]['image_data']}"}}
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_data}"}}
                     ]
                 }
                 client[sid]["context"].append(message)
@@ -258,7 +261,6 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 messages=client[sid]["context"],
                 extra_body=EXTRA_BODY,
             )
-            client[sid]["image_data"] = ""
             break
 
         except OpenAIError as e:
@@ -269,7 +271,7 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 try:
                     await test_model()
                 except LLMError:
-                    await remove_images(sid, sio)
+                    await remove_images(sid, sio, image_data)
                     raise
                 client[sid]["model"] = MYMODEL
                 await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {client[sid]['model']} ",
@@ -317,11 +319,11 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 log(f"Retrying in {retry_delay} seconds...")
                 await asyncio.sleep(retry_delay)
             else:
-                await remove_images(sid, sio)
+                await remove_images(sid, sio, image_data)
                 raise LLMError(f"Failed after {max_retries} attempts: {error_msg}") from e
 
     if not response:
-        await remove_images(sid, sio)
+        await remove_images(sid, sio, image_data)
 
     if not client[sid]["remember"]:
         client[sid]["remember"] = True

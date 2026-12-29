@@ -213,8 +213,11 @@ class Chat:
 
     async def stream(self, prompt):
         """The FakeOpenAI request whose last message is `prompt`, once the chatbot has made it."""
+        def asked(stream):
+            content = stream.sent[-1]["content"]                       # a list when the message carries an image
+            return prompt == (content if isinstance(content, str) else content[0]["text"])
         found = []
-        await self.until(lambda: found.extend(s for s in self.fake.streams if s.sent[-1]["content"] == prompt) or found)
+        await self.until(lambda: found.extend(s for s in self.fake.streams if asked(s)) or found)
         return found[0]
 
     async def version(self):
@@ -461,6 +464,54 @@ def test_disconnect_mid_stream_ends_the_session_task_and_closes_the_stream(fakec
     assert "a" not in c.routes.client and stream.closed
     assert c.seen("a", "ai")[:2] == ["a-0 ", "a-1 "] and "a-2 " not in c.seen("a", "ai")
     assert not c.seen("a", "done")
+
+
+def _png(colour):
+    import io
+    from PIL import Image
+    data = io.BytesIO()
+    Image.new("RGB", (2, 2), colour).save(data, format="PNG")
+    return data.getvalue()
+
+
+async def _upload(c, sid, colour):
+    """POST an image to /upload through the real FastAPI app; returns it as the session now holds it."""
+    import httpx
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=c.routes.app), base_url="http://t") as http:
+        reply = await http.post("/upload", data={"session_id": sid}, files={"file": ("image.png", _png(colour), "image/png")})
+    assert reply.json()["result"] == "Success"
+    return reply.json()["image_data"]
+
+
+def _images(messages):
+    return [part["image_url"]["url"].split(",")[1] for message in messages if isinstance(message["content"], list)
+            for part in message["content"] if "image_url" in part]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "failed"])
+def test_image_uploaded_while_a_request_is_pending_is_kept_for_the_next_message(fakechat, answered):
+    import openai
+    c, fake = fakechat(hold=True)
+
+    async def go():
+        await c.connect("a")
+        first = await _upload(c, "a", "red")
+        await c.say("a", "what is this?")
+        one = await c.stream("what is this?")                          # sent with the first image, waiting for headers
+        second = await _upload(c, "a", "blue")                         # the user adds the image for the next message
+        fake.error = None if answered else openai.OpenAIError("server is on fire")
+        one.headers.set(); one.end()
+        await c.done("a")
+        kept, fake.error = c.routes.client["a"]["image_data"], None
+        await c.say("a", "and this?")
+        two = await c.stream("and this?")
+        two.headers.set(); two.end()
+        await c.done("a", count=2); await c.hangup("a")
+        return first, second, kept, one, two
+    first, second, kept, one, two = asyncio.run(go())
+    assert first != second and _images(one.sent) == [first]
+    assert kept == second, "the image uploaded during the request was erased"
+    assert _images(two.sent)[-1:] == [second]
 
 
 def test_message_flood_during_a_reply_cannot_corrupt_the_reply(fakechat):
