@@ -1,5 +1,7 @@
 # TinyLLM
 
+[![Awesome LLM Projects](https://awesome-llm.su/badge/jasonacox/TinyLLM.svg)](https://awesome-llm.su/en/projects/jasonacox/TinyLLM)
+
 TinyLLM? Yes, the name is a bit of a contradiction, but it means well. It's all about putting a large language model (LLM) on a tiny system that still delivers acceptable performance.
 
 This project helps you build a small locally hosted LLM with a ChatGPT-like web interface using consumer grade hardware. To read more about my research with llama.cpp and LLMs, see [research.md](research.md).
