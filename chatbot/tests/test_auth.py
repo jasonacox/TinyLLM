@@ -1,6 +1,6 @@
 """Sign-in and roles - categories: unit, security, performance, retry, integration, functional, frame.
 Run: pytest chatbot/tests/test_auth.py -q   (offline; drives the real routes module through TestClient)."""
-import asyncio, os, subprocess, sys, time, types
+import asyncio, atexit, importlib.util, os, shutil, subprocess, sys, tempfile, time, types
 from pathlib import Path
 
 import pytest
@@ -10,7 +10,10 @@ from starlette.websockets import WebSocketDisconnect
 CHATBOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CHATBOT))
 os.environ.setdefault("OPENAI_API_BASE", "http://127.0.0.1:1/v1")      # never a real server during import
-os.environ.setdefault("PROMPT_FILE", str(CHATBOT / ".pytest-prompts.json"))
+# importing the app loads, and may rewrite, PROMPT_FILE: always a throwaway file, never the one in the environment
+_TMP = tempfile.mkdtemp(prefix="tinyllm-test-")
+atexit.register(shutil.rmtree, _TMP, ignore_errors=True)
+os.environ["PROMPT_FILE"] = str(Path(_TMP) / "prompts.json")
 
 
 def _stub_slowapi():
@@ -41,7 +44,20 @@ except ImportError:
     sys.modules.update(_STUBS)
 
 from app.core import auth, identity   # noqa: E402
-from app.api import routes            # noqa: E402
+
+# app.api.routes hard-imports the RAG/document/image stack: on a minimal chatbot install the tests that
+# drive it skip (not fail), as in test_resident_models.py, and the tests of auth alone still run.
+ROUTES_NEEDS = ("pandas", "pypandoc", "pypdf", "weaviate", "bs4", "aiohttp", "PIL", "pillow_heif", "socketio", "multipart")
+FULL_INSTALL = all(importlib.util.find_spec(dep) for dep in ROUTES_NEEDS)
+if FULL_INSTALL:
+    from app.api import routes        # noqa: E402
+else:
+    class routes:                     # any use of the routes module skips the test using it
+        def __getattr__(self, name):
+            if name.startswith(("_", "pytest")):          # pytest itself probing this object during collection
+                raise AttributeError(name)
+            pytest.skip("app.api.routes needs the full chatbot install")
+    routes = routes()
 
 for _name in _STUBS:                  # leave no stub behind for other test files
     del sys.modules[_name]
@@ -57,6 +73,9 @@ Who = identity.Identity
 def sandbox(monkeypatch):
     """Run from chatbot/ (templates and static are relative), never write the prompt file, undo global edits."""
     monkeypatch.chdir(CHATBOT)
+    if not FULL_INSTALL:
+        yield
+        return
     monkeypatch.setattr(routes, "save_prompts", lambda: None)
     saved = dict(routes.prompts)
     yield
@@ -87,16 +106,23 @@ def web(peer=PROXY):
     return TestClient(routes.app, client=(peer, 50000), follow_redirects=False)
 
 
-def scope(headers=None, peer=PROXY, path="/", kind="http"):
-    raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
-    return {"type": kind, "path": path, "headers": raw, "client": (peer, 50000) if peer else None}
+def scope(headers=None, peer=PROXY, path="/", kind="http", query=""):
+    pairs = headers.items() if hasattr(headers, "items") else headers or ()
+    raw = [(k.lower().encode(), v if isinstance(v, bytes) else v.encode()) for k, v in pairs]
+    return {"type": kind, "path": path, "query_string": query.encode(), "headers": raw, "client": (peer, 50000) if peer else None}
 
 
-def connect(sid, headers=None, peer=PROXY):
-    """Call the real socket.io connect handler, then hang up. Returns (handler result, recorded user)."""
+def ws(headers, peer=PROXY):
+    """Open the socket.io websocket as a browser does. Returns the first frame; WebSocketDisconnect when refused."""
+    with web(peer).websocket_connect("/socket.io/?EIO=4&transport=websocket", headers={**headers, "Upgrade": "websocket"}) as sock:
+        return sock.receive_text()
+
+
+def connect(sid, headers=None, peer=PROXY, query=""):
+    """Call the real socket.io connect handler, then hang up. Returns (handler result, user in the session)."""
     async def go():
-        result = await routes.handle_connect(sid, {"asgi.scope": scope(headers, peer)})
-        user = routes.client.get(sid, {}).get("user")
+        result = await routes.handle_connect(sid, {"asgi.scope": scope(headers, peer, "/socket.io/", query=query)})
+        user = getattr(routes.client.get(sid, {}).get("identity"), "user", None)
         await routes.handle_disconnect(sid)
         await asyncio.sleep(0)
         return result, user
@@ -185,6 +211,109 @@ def test_repeated_identity_header_is_believed_by_nobody(on):
     assert web().post("/saveprompts", json={}, headers=groups).status_code == 401
 
 
+def gate(raw):
+    """Status the sign-in middleware answers a raw ASGI scope with (200 = handed on to the app)."""
+    sent = []
+
+    async def app(_scope, _receive, send): await send({"type": "http.response.start", "status": 200})
+
+    async def send(message): sent.append(message)
+    asyncio.run(auth.AuthMiddleware(app)(raw, None, send))
+    return sent[0]["status"]
+
+
+def test_undecodable_identity_header_cannot_hide_the_proxys_copy(on):
+    """A client sends X-Forwarded-User: root, the proxy appends a name that is not UTF-8: nobody is signed in."""
+    spoof = [("X-Forwarded-User", "root"), ("X-Forwarded-User", b"Jos\xe9")]
+    groups = [("X-Forwarded-User", "alice"), ("X-Forwarded-Groups", "admins"), ("X-Forwarded-Groups", b"caf\xe9")]
+    assert gate(scope(ROOT, path="/saveprompts")) == 200
+    for headers in (spoof, spoof[::-1], groups, groups[::-1]):
+        assert gate(scope(headers, path="/saveprompts")) == 401
+        assert gate(scope(headers, path="/socket.io/")) == 401
+        assert connect("s-bytes", headers) == (False, None)
+    assert routes.client == {}
+
+
+SOCKET = "/socket.io/?EIO=4&transport=polling"
+EVIL = {**ALICE, "Origin": "https://evil.example"}
+
+
+def test_another_site_cannot_open_a_signed_in_socket(on):
+    """The browser attaches the proxy's login cookie to a socket opened by any page; Origin says which page."""
+    assert web().get(SOCKET, headers=EVIL).status_code == 401
+    assert web().post(SOCKET + "&sid=x", content="40", headers=EVIL).status_code == 401
+    with pytest.raises(WebSocketDisconnect):
+        ws(EVIL)
+    assert connect("s-evil", EVIL) == (False, None)
+    assert connect("s-jsonp", ALICE, query="EIO=4&transport=polling&j=0") == (False, None)
+    assert routes.client == {}
+    for same in ({}, {"Origin": "http://testserver"}, {"Origin": "https://testserver", "Sec-Fetch-Site": "same-origin"}):
+        assert web().get(SOCKET, headers={**ALICE, **same}).text.startswith('0{"sid"'), same
+    assert ws({**ALICE, "Origin": "https://testserver"}).startswith('0{"sid"')
+
+
+def test_other_requests_are_not_origin_checked(on):
+    # a link from another site, or the redirect back from the identity provider, must still open the page
+    assert web().get("/", headers={**EVIL, "Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
+@pytest.mark.parametrize("headers,query,same", [
+    ([], "", True),                                                             # same-origin GET, or not a browser
+    ([("Origin", "https://chat.test")], "", True),
+    ([("Origin", "http://CHAT.test")], "", True),                               # TLS ends at the proxy: scheme is not compared
+    ([("Origin", "https://chat.test:443")], "", True),
+    ([("Origin", "https://chat.test"), ("Sec-Fetch-Site", "same-origin")], "EIO=4&transport=polling&t=jj", True),
+    ([("Sec-Fetch-Site", "none")], "", True),
+    ([("Origin", "https://evil.example")], "", False),
+    ([("Origin", "null")], "", False),
+    ([("Origin", "")], "", False),
+    ([("Origin", "https://chat.test.evil.example")], "", False),
+    ([("Origin", "https://evil.example/chat.test")], "", False),
+    ([("Origin", "https://chat.test@evil.example")], "", False),
+    ([("Origin", "https://evil.example@chat.test")], "", False),
+    ([("Origin", "https://chat.test:8443")], "", False),
+    ([("Origin", "https://chat.test:99999")], "", False),
+    ([("Origin", "https://chat.test/")], "", False),
+    ([("Origin", "chat.test")], "", False),
+    ([("Origin", "file://chat.test")], "", False),
+    ([("Origin", "https://chat.test, https://evil.example")], "", False),
+    ([("Origin", "https://chat.test"), ("Origin", "https://evil.example")], "", False),
+    ([("Origin", "https://chat.test"), ("Origin", "https://chat.test")], "", False),
+    ([("Origin", b"https://chat.test\xff")], "", False),
+    ([("Origin", "https://chat.test"), ("Sec-Fetch-Site", "same-site")], "", False),
+    ([("Sec-Fetch-Site", "cross-site")], "", False),
+    ([("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site")], "", False),
+    ([("Sec-Fetch-Site", "")], "", False),
+    ([], "EIO=4&transport=polling&j=0", False),                                 # JSONP: a <script> tag sends no Origin
+    ([], "j=", False),
+    ([("Origin", "https://chat.test")], "j=7", False)])
+def test_same_site_decision_table(headers, query, same):
+    assert auth.same_site(scope([("Host", "chat.test")] + headers, query=query)) is same
+
+
+@pytest.mark.parametrize("host,origin,same", [
+    ("chat.test:443", "https://chat.test", True), ("chat.test:80", "http://chat.test", True),
+    ("chat.test:5000", "http://chat.test:5000", True), ("[::1]:5000", "http://[::1]:5000", True),
+    ("chat.test:80", "https://chat.test", False), ("chat.test:5000", "http://chat.test", False),
+    ("chat.test", "http://chat.test:5000", False), ("chat.test:5000", "http://chat.test:5001", False),
+    ("", "https://chat.test", False), (None, "https://chat.test", False), ("chat.test.", "https://chat.test", False),
+    ("chat.test, chat.test", "https://chat.test", False), ("evil.example@chat.test", "https://chat.test", False),
+    ("chat.test/x", "https://chat.test", False), ("chat.test:x", "https://chat.test", False)])
+def test_same_site_compares_host_and_port(host, origin, same):
+    assert auth.same_site(scope(([("Host", host)] if host is not None else []) + [("Origin", origin)])) is same
+    twice = scope([("Host", host or "chat.test"), ("Host", "evil.example"), ("Origin", "https://evil.example")])
+    assert auth.same_site(twice) is False and auth.same_site(None) is True
+    for not_bytes in ({"headers": [("origin", "https://evil.example")]}, {"headers": [(b"origin", "https://evil.example")]},
+                      {"headers": [], "query_string": "j=0"}):
+        assert auth.same_site(not_bytes) is False                    # never raises, never passes what it cannot read
+
+
+def test_another_site_is_anonymous_when_sign_in_is_optional(on, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_REQUIRED", False)                # IDENTITY_HEADER set, AUTH_REQUIRED off
+    assert connect("s-mine", ALICE) == (None, "alice")
+    assert connect("s-theirs", EVIL) == (None, "anonymous")
+
+
 def test_non_admin_gets_403_on_admin_operations(on):
     before = dict(routes.prompts)
     c = web()
@@ -228,8 +357,8 @@ def test_socket_connect_refuses_unauthenticated(on):
 
 def test_websocket_handshake_refused_before_socketio_sees_it(on):
     with pytest.raises(WebSocketDisconnect):
-        with web(STRANGER).websocket_connect("/socket.io/?EIO=4&transport=websocket", headers=ROOT):
-            pass
+        ws(ROOT, peer=STRANGER)
+    assert ws(ROOT).startswith('0{"sid"')
 
 
 def test_denial_log_cannot_be_forged_with_newlines(on, monkeypatch):
@@ -303,13 +432,25 @@ def test_socketio_session_over_the_wire_records_the_user(on):
         sid = c.get(url, headers=ALICE).text.split('"sid":"')[1].split('"')[0]
         assert c.post(f"{url}&sid={sid}", content="40", headers=ALICE).status_code == 200
         assert c.get(f"{url}&sid={sid}", headers=ALICE).text.startswith("40")       # connect accepted
-        assert [s["user"] for s in routes.client.values()] == ["alice"]
+        assert [s["identity"] for s in routes.client.values()] == [Who("alice", ("staff",), True)]
         assert c.get(f"{url}&sid={sid}").status_code == 401          # every later poll is checked again
 
 
 def test_connect_handler_records_user_on_the_session(on):
     assert connect("s-alice", ALICE) == (None, "alice")
     assert connect("s-root", ROOT) == (None, "root")
+
+
+def test_session_keeps_the_identity_resolved_at_connect(on):
+    """Features that need the caller read client[sid]["identity"]; nothing parses the headers a second time."""
+    async def go():
+        await routes.handle_connect("s-ops", {"asgi.scope": scope(OPS, path="/socket.io/")})
+        who = routes.client["s-ops"]["identity"]
+        await routes.handle_disconnect("s-ops")
+        await asyncio.sleep(0)
+        return who
+    who = asyncio.run(go())
+    assert who == Who("bob", ("staff", "admins"), True) and auth.is_admin(who)
 
 
 # ── functional ──────────────────────────────────────────────────────────────
@@ -363,6 +504,14 @@ def test_off_socket_connects_as_anonymous(off):
     assert connect("s-bare") == (None, "anonymous")
 
 
+def test_off_sockets_from_any_origin_connect_as_before(off):
+    c = web(STRANGER)
+    for extra in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert c.get(SOCKET, headers=extra).text.startswith('0{"sid"'), extra
+        assert connect("s-any", {**ROOT, **extra}, peer=STRANGER) == (None, "anonymous")
+    assert ws({"Origin": "https://evil.example"}, peer=STRANGER).startswith('0{"sid"')
+
+
 # ── frame ───────────────────────────────────────────────────────────────────
 def _import(extra_env, code="from app.core import auth; print(auth.AUTH_REQUIRED, sorted(auth.AUTH_ADMIN_USERS), sorted(auth.AUTH_ALLOWED_GROUPS))"):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AUTH_", "IDENTITY_", "TRUSTED_")) and k != "TOKEN"}
@@ -381,6 +530,15 @@ def test_default_token_warning_only_when_it_applies():
     r = _import({"AUTH_REQUIRED": "TRUE", "IDENTITY_HEADER": "X-Forwarded-User", "AUTH_ADMIN_USERS": "root, ops", "AUTH_ALLOWED_GROUPS": "staff"})
     assert r.stdout.strip() == "True ['ops', 'root'] ['staff']"
     assert "TOKEN is still the default" not in r.stderr and "Sign-in required" in r.stderr
+
+
+@pytest.mark.parametrize("value,required", [(None, False), ("", False), ("  ", False), ("false", False), (" False ", False), ("FALSE", False),
+                                            ("true", True), ("TRUE", True), ("1", True), ("yes", True), ("on", True), ("treu", True),
+                                            ("0", True), ("no", True), ("off", True), ("fals", True), ('"false"', True)])
+def test_only_unset_empty_or_false_turns_sign_in_off(value, required):
+    """A typo in the master switch must not leave the chatbot open: anything but empty / false is on."""
+    r = _import({} if value is None else {"AUTH_REQUIRED": value}, "from app.core import auth; print(auth.AUTH_REQUIRED, auth.check(auth.identity.Identity())[0])")
+    assert r.stdout.split() == ([str(required), "503"] if required else ["False", "200"]), r.stderr
 
 
 def test_misconfiguration_is_logged_at_startup():

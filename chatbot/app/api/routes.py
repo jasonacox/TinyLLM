@@ -694,7 +694,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             "internet": WEB_SEARCH,
             "intent": INTENT_ROUTER,
             "repeat_detect": True,
-            "user": who.user,           # "anonymous" unless an authenticating proxy identified the caller
+            "identity": who,            # app.core.identity.Identity, resolved once here: .user .groups .authenticated
             "document_request": {
                 "type": None,           # pdf, word, excel, powerpoint
                 "original_prompt": "",  # original user request

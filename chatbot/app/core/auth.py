@@ -12,7 +12,8 @@ module only answers "is this caller allowed to do that?".
 
 Environment:
     AUTH_REQUIRED         true = refuse callers the proxy has not signed in
-                          (default false).
+                          (default false). Only unset, empty or false is off:
+                          any other value, a typo included, turns it on.
     AUTH_ADMIN_USERS      Comma separated user names allowed to run the admin
                           operations in ADMIN_PATHS.
     AUTH_ADMIN_GROUPS     Comma separated groups whose members are admins.
@@ -22,11 +23,16 @@ Environment:
 Fails closed: AUTH_REQUIRED=true without IDENTITY_HEADER answers every request
 with 503 instead of letting everyone in.
 
+The proxy's login is a cookie, which the browser also attaches to a socket
+opened by a page on any other site. A socket.io request whose Origin is not
+the chatbot's own Host is therefore never signed in (see same_site).
+
 Author: Jordan Koch
 github.com/jasonacox/TinyLLM
 """
 # Standard library imports
 import os
+from urllib.parse import parse_qs, urlsplit
 
 # Third-party imports
 from fastapi.responses import JSONResponse
@@ -41,7 +47,7 @@ def _names(variable) -> frozenset:
     return frozenset(n.strip() for n in os.environ.get(variable, "").split(",") if n.strip())
 
 
-AUTH_REQUIRED = os.environ.get("AUTH_REQUIRED", "false").strip().lower() == "true"
+AUTH_REQUIRED = os.environ.get("AUTH_REQUIRED", "").strip().lower() not in ("", "false")
 AUTH_ADMIN_USERS = _names("AUTH_ADMIN_USERS")
 AUTH_ADMIN_GROUPS = _names("AUTH_ADMIN_GROUPS")
 AUTH_ALLOWED_GROUPS = _names("AUTH_ALLOWED_GROUPS")
@@ -53,9 +59,12 @@ PUBLIC_PATHS = frozenset({"/favicon.ico", "/healthz", "/readyz"})
 # Operations that change the chatbot for every user: saving / resetting the
 # shared prompts (and LLM temperature / max tokens) and broadcasting an alert.
 ADMIN_PATHS = frozenset({"/saveprompts", "/resetprompts", "/alert"})
+# Where socket.io listens (see routes.py), and the port a browser leaves out of Origin and Host.
+SOCKET_PATH = "/socket.io/"
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
-MISCONFIGURED = ("AUTH_REQUIRED is true but IDENTITY_HEADER is not set, so nobody can be "
-                 "identified. Set IDENTITY_HEADER to the header your authenticating proxy "
+MISCONFIGURED = ("AUTH_REQUIRED is on (any value but false) but IDENTITY_HEADER is not set, so nobody "
+                 "can be identified. Set IDENTITY_HEADER to the header your authenticating proxy "
                  "sends (e.g. X-Forwarded-User) or unset AUTH_REQUIRED.")
 
 # Say once at startup what is (not) protecting the chatbot
@@ -106,11 +115,60 @@ def _route_path(scope) -> str:
     return path
 
 
+def _host_port(url):
+    """(host, port) of a bare scheme://host[:port] URL with the scheme's default port filled in, else None."""
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme not in DEFAULT_PORTS or not parts.hostname or "@" in parts.netloc
+                or parts.path or parts.query or parts.fragment):
+            return None
+        return parts.hostname, DEFAULT_PORTS[parts.scheme] if parts.port is None else parts.port
+    except ValueError:
+        return None
+
+
+def same_site(scope) -> bool:
+    """False for a socket.io request made by a page on another web site (or another port of this
+    one). The browser says where the page came from in Origin, and leaves Origin out of a plain
+    same-origin GET, so a missing Origin passes but one that is present must name the Host the
+    request was sent to. The scheme is not compared: TLS usually ends at the proxy. Anything
+    ambiguous (a header sent twice, a malformed value) is another site."""
+    seen = {}
+    try:
+        for key, value in (scope or {}).get("headers") or ():
+            key = key.decode("latin-1").lower()
+            if key in ("origin", "host", "sec-fetch-site"):
+                if key in seen:
+                    return False
+                seen[key] = value.decode("latin-1").strip()
+        query = parse_qs((scope or {}).get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+    except AttributeError:
+        return False                      # not bytes: not a request a server would hand over
+    if seen.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return False
+    if "j" in query:
+        return False                      # JSONP polling: a <script> tag sends no Origin to check
+    origin = seen.get("origin")
+    if origin is None:
+        return True
+    there = _host_port(origin)
+    return there is not None and there == _host_port(f"{urlsplit(origin).scheme}://{seen.get('host', '')}")
+
+
+def _socket(scope) -> bool:
+    """True for a path the socket.io server answers (it matches the raw path, with or without the last slash)."""
+    return any((path if path.endswith("/") else path + "/").startswith(SOCKET_PATH)
+               for path in (scope.get("path", ""), _route_path(scope)))
+
+
 def connect_identity(environ):
     """Identity for a socket.io connect, or None when the connection must be refused.
-    With AUTH_REQUIRED off nobody is refused and the result is simply who is calling."""
-    scope = environ.get("asgi.scope")
-    who = from_scope(scope) if scope else identity.from_environ(environ)
+    With AUTH_REQUIRED off nobody is refused and the result is simply who is calling.
+    A socket opened by another web site is never signed in, whoever's login it carries."""
+    who = identity.from_environ(environ)
+    if who.authenticated and not same_site(environ.get("asgi.scope")):
+        log("Socket Origin does not match Host: treated as not signed in")
+        who = identity.Identity()
     status, reason = check(who)
     if status != 200:
         log(f"Socket connection refused ({status}): {reason}")
@@ -128,6 +186,8 @@ class AuthMiddleware:
         if AUTH_REQUIRED and scope["type"] in ("http", "websocket"):
             who = from_scope(scope)
             path = _route_path(scope)
+            if _socket(scope) and not same_site(scope):
+                who = identity.Identity()         # another site's page riding the user's login
             status, reason = check(who, path)
             if status == 403:
                 log(f"Denied {who.user!r} {path[:200]!r}: {reason}")
