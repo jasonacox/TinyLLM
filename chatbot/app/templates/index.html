@@ -947,7 +947,7 @@
         }
 
         // Connect to the Socket.IO server
-        const socket = io.connect('http://' + document.domain + ':' + location.port);
+        const socket = io();
         var incode = false;
         
         // Buffer for AI response tokens to handle streaming properly
