@@ -1,0 +1,9 @@
+apiVersion: v2
+name: tinyllm-chatbot
+description: TinyLLM Chatbot - web chat UI for an OpenAI-compatible LLM server
+type: application
+version: 0.1.0
+appVersion: "0.16.6"
+home: https://github.com/jasonacox/TinyLLM
+sources:
+  - https://github.com/jasonacox/TinyLLM/tree/main/chatbot

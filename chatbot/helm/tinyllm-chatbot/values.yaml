@@ -1,0 +1,82 @@
+# TinyLLM Chatbot - Helm values
+
+# Keep this at 1. Sessions and conversation context live in the process memory of one pod and
+# socket.io needs every request of a session to reach the same pod. See README.md in this chart.
+replicaCount: 1
+
+image:
+  repository: jasonacox/chatbot
+  tag: ""                 # defaults to "latest"; pin a version tag for production
+  pullPolicy: IfNotPresent
+
+# Plain settings, rendered into a ConfigMap. Any variable from the table in chatbot/README.md works.
+env:
+  OPENAI_API_BASE: "http://localhost:8000/v1"
+  LLM_MODEL: "tinyllm"
+  PROMPT_FILE: "/app/.tinyllm/prompts.json"
+  UPLOAD_FOLDER: "/tmp"
+  METRICS_ENABLED: "false"
+
+# Name of a Secret you create yourself; every key becomes an environment variable.
+# Put OPENAI_API_KEY, TOKEN, METRICS_TOKEN, LITELLM_KEY, WEAVIATE_AUTH_KEY ... there, not in `env`.
+#   kubectl create secret generic chatbot-secrets --from-literal=OPENAI_API_KEY=... --from-literal=TOKEN=...
+existingSecret: ""
+
+service:
+  type: ClusterIP
+  port: 5000
+
+ingress:
+  enabled: false
+  className: ""
+  host: chatbot.example.com
+  annotations: {}         # websockets need long proxy read timeouts on most controllers
+  tlsSecretName: ""
+
+# Saved prompts (PROMPT_FILE) are lost on restart unless a PersistentVolumeClaim is given here.
+persistence:
+  existingClaim: ""
+
+# Liveness only checks that the process answers. The app can stall its event loop for up to 30 s
+# while it waits on the LLM, so the liveness timings are deliberately lenient.
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 30
+  timeoutSeconds: 10
+  failureThreshold: 6
+
+# Readiness asks the LLM backend. While it fails the pod leaves the Service, so the UI is
+# unreachable when the LLM is down. Point `path` at /healthz to keep serving the page instead.
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 10
+  failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+# The published image has no USER line and runs as root by default. These settings run it as an
+# unprivileged user with a read-only root filesystem; the three paths the app writes to
+# (/tmp, /app/.tinyllm, /app/generated_docs) are mounted as volumes by the Deployment.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
