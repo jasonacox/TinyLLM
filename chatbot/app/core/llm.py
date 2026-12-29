@@ -194,8 +194,6 @@ async def init_llm():
         else:
             log("Sleeping 5 seconds...")
             await asyncio.sleep(5)
-    if KEEP_ALIVE:
-        await asyncio.to_thread(warm_model, MYMODEL)                           # off the event loop
 
 async def remove_images(sid, sio):
     """Call when ask() gives up. If the request had an image, keep only its text and tell the user,

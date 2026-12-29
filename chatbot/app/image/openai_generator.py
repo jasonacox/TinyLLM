@@ -124,7 +124,9 @@ class OpenAIImageGenerator(BaseImageGenerator):
 
     def test_connection(self) -> bool:
         """Test the connection to the OpenAI API."""
-        debug(f"OpenAI ImageGenerator params: {self.__dict__}")
+        # Name the settings: self.__dict__ and self.config both hold the API key
+        debug(f"OpenAI ImageGenerator: api_base={self.api_base} model={self.model} size={self.size} "
+              f"quality={self.quality} timeout={self.gen_timeout}")
         try:
             headers = {
                 "Authorization": f"Bearer {self.api_key}",

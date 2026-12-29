@@ -32,7 +32,7 @@ pypandoc>=1.7.0,<1.8.0
 pandas>=1.3.0,<1.4.0
 
 # Vector database
-weaviate-client>=4.13.2
+weaviate-client>=4.13.2,<4.25  # 4.25 drops support for Weaviate servers older than 1.32
 
 # Image processing
 pillow-heif>=0.3.0,<0.4.0
