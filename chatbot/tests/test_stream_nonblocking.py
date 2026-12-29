@@ -190,9 +190,8 @@ class Chat:
 
     async def connect(self, *sids):
         for sid in sids:
-            before = asyncio.all_tasks()
             await self.routes.handle_connect(sid, {})
-            self.tasks[sid], = asyncio.all_tasks() - before            # the session's send_update task
+            self.tasks[sid] = self.routes.client[sid]["task"]          # the session's send_update task
 
     async def say(self, sid, prompt):
         return await self.routes.handle_message(sid, {"prompt": prompt, "show": True})
