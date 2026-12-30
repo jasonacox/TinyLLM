@@ -1,9 +1,22 @@
-"""Fake Ollama server for chatbot tests: /api/ps, /api/generate, /v1/models.
-Runs in a thread on loopback; nothing touches a real model."""
+"""Fake Ollama server and shared fixtures for chatbot tests."""
+import os
+import tempfile
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(tmp_path, monkeypatch):
+    prompt_file = tmp_path / "prompts.json"
+    prompt_file.write_text("[]")
+    monkeypatch.setenv("PROMPT_FILE", str(prompt_file))
+    monkeypatch.delenv("SEARXNG", raising=False)
+    monkeypatch.delenv("WEAVIATE_HOST", raising=False)
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:19999/v1")
 
 
 class FakeOllama:
