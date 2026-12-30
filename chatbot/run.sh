@@ -26,7 +26,8 @@ docker run \
     -p 5000:5000 \
     -e PORT=5000 \
     -e OPENAI_API_KEY="Asimov-3-Laws" \
-    -e OPENAI_API_BASE="http://localhost:8000/v1" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE="http://host.docker.internal:8000/v1" \
     -e LLM_MODEL="tinyllm" \
     -e USE_SYSTEM="false" \
     -e MAXCLIENTS=1000 \

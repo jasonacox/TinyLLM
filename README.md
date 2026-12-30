@@ -8,12 +8,14 @@ This project helps you build a small locally hosted LLM with a ChatGPT-like web 
 
 - [Key Features](#key-features)
 - [Hardware Requirements](#hardware-requirements)
+- [Quickstart](#quickstart)
 - [Manual Setup](#manual-setup)
 - [Run a Local LLM](#run-a-local-llm)
   - [Ollama Server (Option 1)](#ollama-server-option-1)
     - [Keeping models resident (no reloads)](#keeping-models-resident-no-reloads)
   - [vLLM Server (Option 2)](#vllm-server-option-2)
   - [Llama-cpp-python Server (Option 3)](#llama-cpp-python-server-option-3)
+  - [Using Several LLM Servers](#using-several-llm-servers)
 - [Run a Chatbot](#run-a-chatbot)
   - [Example Session](#example-session)
   - [Read URLs](#read-urls)
@@ -21,6 +23,7 @@ This project helps you build a small locally hosted LLM with a ChatGPT-like web 
   - [Manual Setup](#manual-setup-1)
 - [LLM Models](#llm-models)
 - [LLM Tools](#llm-tools)
+- [Contributing](#contributing)
 - [References](#references)
 
 ## Key Features
@@ -40,7 +43,29 @@ This project helps you build a small locally hosted LLM with a ChatGPT-like web 
 
 ## Quickstart
 
-TODO - Quick start setup script.
+With [Docker](https://docs.docker.com/get-docker/) and [Ollama](https://ollama.com/download) installed:
+
+```bash
+# Download a small model
+ollama pull llama3.2
+
+# Linux only: first set OLLAMA_HOST=0.0.0.0 for Ollama and restart it (see the note below)
+
+# Run the chatbot
+docker run -d \
+    -p 5000:5000 \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE="http://host.docker.internal:11434/v1" \
+    -e LLM_MODEL="llama3.2:latest" \
+    -v $PWD/.tinyllm:/app/.tinyllm \
+    --name chatbot \
+    --restart unless-stopped \
+    jasonacox/chatbot
+```
+
+Open http://localhost:5000 to start chatting.
+
+> **Note:** Inside a container, `localhost` is the container itself. Use `host.docker.internal` for anything that runs on your computer, such as the LLM, Weaviate, SearXNG or SwarmUI. On Linux, that server must also accept connections from Docker, not only from `localhost` (e.g. `--host 0.0.0.0` for llama-cpp-python or `OLLAMA_HOST=0.0.0.0` for Ollama). This can also open it to your network, so check your firewall.
 
 ## Manual Setup
 
@@ -163,6 +188,10 @@ python3 -m llama_cpp.server \
     --chat_format llama-2
 ```
 
+### Using Several LLM Servers
+
+If you run more than one LLM server, the [TinyLLM Router](./router/) gives them a single address. It prefers a server that already has the model loaded and tries another one if a server fails.
+
 ## Run a Chatbot
 
 The TinyLLM Chatbot is a simple web based python FastAPI app that allows you to chat with an LLM using the OpenAI API. It supports multiple sessions and remembers your conversational history. Some RAG (Retrieval Augmented Generation) features including:
@@ -174,19 +203,15 @@ The TinyLLM Chatbot is a simple web based python FastAPI app that allows you to 
 * Use a vector databases for RAG queries - see [RAG](rag) page for details
 
 ```bash
-# Move to chatbot folder
-cd ../chatbot
-touch prompts.json
-
-# Pull and run latest container - see run.sh
+# Pull and run latest container - see chatbot/run.sh
 docker run \
     -d \
     -p 5000:5000 \
     -e PORT=5000 \
-    -e OPENAI_API_BASE="http://localhost:8000/v1" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE="http://host.docker.internal:8000/v1" \
     -e LLM_MODEL="tinyllm" \
     -e USE_SYSTEM="false" \
-    -e SENTENCE_TRANSFORMERS_HOME=/app/.tinyllm \
     -v $PWD/.tinyllm:/app/.tinyllm \
     --name chatbot \
     --restart unless-stopped \
@@ -292,6 +317,10 @@ llm models default tinyllm
 # Test
 llm "What is love?"
 ```
+
+## Contributing
+
+Issues and pull requests are welcome. See [AGENTS.md](AGENTS.md) for the project's principles, how to run the tests and how changes are reviewed.
 
 ## References
 
