@@ -20,26 +20,23 @@ export IMAGE_TIMEOUT=300
 ```bash
 # Use OpenAI for image generation
 export IMAGE_PROVIDER="openai"
-export OPENAI_API_KEY="your-openai-api-key-here"
-export OPENAI_API_BASE="https://api.openai.com/v1"  # Optional, defaults to OpenAI
-export OPENAI_IMAGE_MODEL="dall-e-3"    # or "dall-e-2"
-export OPENAI_IMAGE_SIZE="1024x1024"    # Valid sizes depend on model
-export OPENAI_IMAGE_QUALITY="standard"  # or "hd" (DALL-E 3 only)
-export OPENAI_IMAGE_STYLE="vivid"       # or "natural" (DALL-E 3 only)
+export OPENAI_IMAGE_API_KEY="your-openai-api-key-here"
+export OPENAI_IMAGE_MODEL="gpt-image-2.6-flare"  # or "gpt-image-2.6-sunburst" for fine detail
+export OPENAI_IMAGE_SIZE="1024x1024"    # See valid sizes below
+export OPENAI_IMAGE_QUALITY="auto"      # or "low", "medium", "high", "xhigh", "max"
 export IMAGE_TIMEOUT=300
 ```
 
-## Valid Image Sizes by Model
+## Valid Image Sizes
 
-### DALL-E 2
-- 256x256
-- 512x512 
-- 1024x1024
-
-### DALL-E 3
+### GPT image models
 - 1024x1024 (square)
-- 1792x1024 (landscape)
-- 1024x1792 (portrait)
+- 1536x1024 (landscape)
+- 1024x1536 (portrait)
+- auto (the model picks)
+- A custom WIDTHxHEIGHT such as 1536x864: both edges multiples of 16 and at most 3840 px, aspect ratio between 1:3 and 3:1, and 655,360 to 8,294,400 pixels in total
+
+Any other size falls back to 1024x1024. DALL-E 2 and DALL-E 3 were shut down on 12 May 2026 (see OpenAI's [deprecations page](https://developers.openai.com/api/docs/deprecations)).
 
 ## Docker Compose Example
 
@@ -63,10 +60,10 @@ services:
       - "5001:5000"
     environment:
       - IMAGE_PROVIDER=openai
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_IMAGE_MODEL=dall-e-3
+      - OPENAI_IMAGE_API_KEY=${OPENAI_IMAGE_API_KEY}
+      - OPENAI_IMAGE_MODEL=gpt-image-2.6-flare
       - OPENAI_IMAGE_SIZE=1024x1024
-      - OPENAI_IMAGE_QUALITY=hd
+      - OPENAI_IMAGE_QUALITY=high
 ```
 
 ## Switching Between Providers
@@ -74,13 +71,14 @@ services:
 You can switch between providers by changing the `IMAGE_PROVIDER` environment variable:
 
 - Set to `"swarmui"` for local SwarmUI image generation
-- Set to `"openai"` for OpenAI DALL-E image generation
+- Set to `"openai"` for OpenAI image generation (GPT image models)
 
 The chatbot will automatically use the appropriate configuration and test the connection on startup.
 
 ## Notes
 
 - OpenAI image generation requires a valid API key and may incur costs
+- `OPENAI_IMAGE_STYLE` and the `standard`/`hd` qualities were DALL-E only. GPT image models take no style (describe it in the prompt), and a `standard` or `hd` setting falls back to `auto`
 - SwarmUI requires a local installation and GPU resources
 - The chatbot will gracefully fall back to text-only mode if image generation is unavailable
 - You can check the current image provider status at `/stats` endpoint
