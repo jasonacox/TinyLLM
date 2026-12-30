@@ -206,7 +206,7 @@ pip install openai flask flask-socketio bs4
 cd chatbot
 
 # Run the chatbot web server - change the base URL to be where you host your llmserver
-OPENAI_API_BASE="http://localhost:8000/v1" python3 server.py
+OPENAI_API_BASE="http://localhost:8000/v1" uvicorn app.main:app --port 5000
 ```
 
 Open http://127.0.0.1:5000 - Example session:
