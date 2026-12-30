@@ -108,31 +108,23 @@ def create_configured_image_generator():
         log(f"SwarmUI image generator activated - {SWARMUI}")
         return image_gen
 
+# Run a blocking Weaviate call off the event loop. All sessions share one connection, so one call at a time.
+rag_lock = asyncio.Lock()
+
+async def run_rag(func, *args):
+    async with rag_lock:
+        return await asyncio.to_thread(func, *args)
+
 # Initialize image generator lazily to ensure environment variables are loaded
 image_generator = None
 
-def get_image_generator():
+async def get_image_generator():
     """Get or create the image generator instance."""
     global image_generator
     if image_generator is None:
-        image_generator = create_configured_image_generator()
+        generator = await asyncio.to_thread(create_configured_image_generator)    # tests the connection: keep it off the loop
+        image_generator = generator or image_generator      # keep one that another request made in the meantime
     return image_generator
-
-# Session management
-SESSION_TIMEOUT = 3600  # 1 hour
-last_activity = {}
-
-def cleanup_old_sessions():
-    """Clean up sessions that have been inactive for too long"""
-    current_time = time.time()
-    sessions_to_remove = []
-    for session_id, last_time in last_activity.items():
-        if current_time - last_time > SESSION_TIMEOUT:
-            sessions_to_remove.append(session_id)
-    for session_id in sessions_to_remove:
-        if session_id in client:
-            del client[session_id]
-        del last_activity[session_id]
 
 @asynccontextmanager
 async def lifespan(app: FastAPI): # pylint: disable=unused-argument,redefined-outer-name
@@ -239,7 +231,7 @@ async def home(format: str = None):
         debug(f"Unable to load document generator formats: {e}")
     
     # Get image generator status efficiently (avoid duplicate calls)
-    current_image_generator = get_image_generator()
+    current_image_generator = await get_image_generator()
     data["Image Generation Status"] = current_image_generator.get_provider_name() if current_image_generator else "Disabled"
     
     if format == "json":
@@ -333,7 +325,7 @@ async def alert(data: dict):
 # Return list of available models
 @app.get('/models')
 async def list_models():
-    return get_models()
+    return await asyncio.to_thread(get_models)           # /v1/models is a blocking request; keep it off the loop
 
 @app.get('/models/detail')
 async def list_models_detail():
@@ -353,10 +345,6 @@ async def upload_file(request: Request, file: UploadFile = File(...), session_id
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large. Maximum size is 10MB")
-
-    # Update session activity
-    last_activity[session_id] = time.time()
-    cleanup_old_sessions()
 
     # Open the image, checking for HEIC format
     try:
@@ -540,6 +528,12 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
                 if client[session_id]["prompt"] == "":
                     await sio.sleep(0.1)
                 else:
+                    # Finish a model change first: the page asks for the saved model right after the greeting
+                    waiting = client[session_id]["prompt"]
+                    async with client[session_id]["model_lock"]:
+                        pass
+                    # A command sent during the wait, such as /version, clears the prompt: still answer it
+                    client[session_id]["prompt"] = client[session_id]["prompt"] or waiting
                     # Check to see of CoT is enabled but not while processing a file/image
                     client_cot = client[session_id]["cot"]
                     client_image_data = client[session_id]["image_data"]
@@ -688,6 +682,7 @@ async def handle_connect(session_id, env): # pylint: disable=unused-argument
             "results": RESULTS,
             "image_data": "",
             "model": MYMODEL,
+            "model_lock": asyncio.Lock(),       # held while a model change is checked with the LLM server
             "think": THINK_FILTER,
             "internet": WEB_SEARCH,
             "intent": INTENT_ROUTER,
@@ -716,15 +711,23 @@ async def handle_disconnect(session_id):
 @sio.on('model')
 async def change_model(session_id, model):
     global client
-    # Remember the current model
-    current_model = client[session_id]["model"]
-    if session_id in client:
+    if session_id not in client:
+        log(f"Invalid session {session_id}")
+        await handle_invalid_session(session_id)
+        return
+    async with client[session_id]["model_lock"]:
+        if session_id not in client:
+            return          # disconnected while waiting for another change
+        # Remember the current model
+        current_model = client[session_id]["model"]
         if model != current_model:
             # If empty model selected, use default
             if model == "":
                 model = MYMODEL
             # Verify model is valid
-            list_of_models = get_models()
+            list_of_models = await asyncio.to_thread(get_models)
+            if session_id not in client:
+                return          # disconnected in the meantime
             if model not in list_of_models:
                 log(f"Requested invalid model {model}")
                 if len(client[session_id]["context"]) > 2:
@@ -740,9 +743,6 @@ async def change_model(session_id, model):
         log(f"context length: {len(client[session_id]['context'])}")
         if len(client[session_id]["context"]) > 2 and current_model != model:
             await sio.emit('update', {'update': f'[Model changed to {model}]', 'voice': 'user'}, room=session_id)
-    else:
-        log(f"Invalid session {session_id}")
-        await handle_invalid_session(session_id)
     return {'status': 'Model changed'}
 
 # Client sent a message - handle it
@@ -937,7 +937,7 @@ async def handle_rag_command(session_id, p):
         return
     elif parts and parts[0] == "list":
         # List available libraries
-        array_of_libraries = rag_documents.all_collections()
+        array_of_libraries = await run_rag(rag_documents.all_collections)
         # convert array into string
         mes = f'[Available Libraries: {", ".join(array_of_libraries)}]'
         await sio.emit('update', {'update': mes, 'voice': 'user'}, room=session_id)
@@ -964,7 +964,7 @@ async def handle_rag_command(session_id, p):
             debug(f"Pulling {number} entries from {library} with prompt {prompt}")
             if not ONESHOT:
                 await sio.emit('update', {'update': '%s [RAG Command Running...]' % p, 'voice': 'user'}, room=session_id)
-            results, references = query_index(prompt, library, number)
+            results, references = await run_rag(query_index, prompt, library, number)
             if results:
                 context_str = ""
                 client[session_id]["visible"] = False
@@ -1022,8 +1022,6 @@ async def handle_think_command(session_id, p):
         await sio.emit('update', {'update': f'Chain of Thought is {state}\n - Chain of Thought: /think {{on|off|always}}\n - Filter Think Tags: /think filter {{on|off}}', 'voice': 'user'}, room=session_id)
 
 async def handle_model_command(session_id, p):
-    # Remember current model
-    current_model = client[session_id]["model"]
     # List or set LLM Models
     words = p.split()
     args = words[1] if len(words) > 1 else ""
@@ -1031,28 +1029,35 @@ async def handle_model_command(session_id, p):
          # Open Model Dialog
         await sio.emit('model_dialog', {}, room=session_id)
         return
-    model_list = get_models()
-    if not args in model_list:
-        args = args.lower()
-    if args in model_list and args != current_model:
-        debug(f"Changing model to {args}")
-        client[session_id]["model"] = args
-        warm_model_background(args)             # fire-and-forget, never blocks the loop
-        await sio.emit('update', {'update': f'[Model changed to {args}]', 'voice': 'user'}, room=session_id)
-        await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {args}", 'voice': 'footer',
-                                  'model': args}, room=session_id)
-    elif args in ["list", "help"]:
-        msg = f'Current LLM Model: {client[session_id]["model"]}\n'
-        detail = await asyncio.to_thread(get_models_detail)
-        if any(d["resident"] is not None for d in detail):
-            marked = [("● " if d["resident"] else "○ ") + d["id"] for d in detail]
-            msg += f'- Available Models (● resident, ○ would load on first use): {", ".join(marked)}\n'
+    async with client[session_id]["model_lock"]:
+        if session_id not in client:
+            return          # disconnected while waiting for another change
+        # Remember current model
+        current_model = client[session_id]["model"]
+        model_list = await asyncio.to_thread(get_models)
+        if session_id not in client:
+            return          # disconnected in the meantime
+        if not args in model_list:
+            args = args.lower()
+        if args in model_list and args != current_model:
+            debug(f"Changing model to {args}")
+            client[session_id]["model"] = args
+            warm_model_background(args)             # fire-and-forget, never blocks the loop
+            await sio.emit('update', {'update': f'[Model changed to {args}]', 'voice': 'user'}, room=session_id)
+            await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {args}", 'voice': 'footer',
+                                      'model': args}, room=session_id)
+        elif args in ["list", "help"]:
+            msg = f'Current LLM Model: {client[session_id]["model"]}\n'
+            detail = await asyncio.to_thread(get_models_detail)
+            if any(d["resident"] is not None for d in detail):
+                marked = [("● " if d["resident"] else "○ ") + d["id"] for d in detail]
+                msg += f'- Available Models (● resident, ○ would load on first use): {", ".join(marked)}\n'
+            else:
+                msg += f'- Available Models: {", ".join(model_list)}\n'
+            msg += '- Usage: /model {model_name}'
+            await sio.emit('update', {'update': msg, 'voice': 'user'}, room=session_id)
         else:
-            msg += f'- Available Models: {", ".join(model_list)}\n'
-        msg += '- Usage: /model {model_name}'
-        await sio.emit('update', {'update': msg, 'voice': 'user'}, room=session_id)
-    else:
-        await sio.emit('update', {'update': f'[Model {args} not found]', 'voice': 'user'}, room=session_id)
+            await sio.emit('update', {'update': f'[Model {args} not found]', 'voice': 'user'}, room=session_id)
 
 async def handle_weather_command(session_id, p):
     debug("Weather prompt")
@@ -1088,7 +1093,7 @@ async def handle_stock_command(session_id, p):
     client[session_id]["prompt"] = ''
 
 async def handle_image_command(session_id, p):
-    current_image_generator = get_image_generator()
+    current_image_generator = await get_image_generator()
     if not current_image_generator:
         await sio.emit('update', {'update': '[Image Generation is not enabled]', 'voice': 'user'}, room=session_id)
         return
@@ -1462,7 +1467,8 @@ async def search_web(session_id, prompt, results=5):
     try:
         # Search the SEARXNG service with URI: /search?q={prompt}&format=json
         # use GET request to get the search results (max results)
-        search_results = requests.get(f"{SEARXNG}/search?q={prompt}&format=json", timeout=10).json()
+        response = await asyncio.to_thread(requests.get, f"{SEARXNG}/search?q={prompt}&format=json", timeout=10)
+        search_results = response.json()
         count = 0
         for result in search_results.get('results', []):
             if count >= results:
