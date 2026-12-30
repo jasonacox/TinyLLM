@@ -49,6 +49,8 @@ With [Docker](https://docs.docker.com/get-docker/) and [Ollama](https://ollama.c
 # Download a small model
 ollama pull llama3.2
 
+# Linux only: first set OLLAMA_HOST=0.0.0.0 for Ollama and restart it (see the note below)
+
 # Run the chatbot
 docker run -d \
     -p 5000:5000 \
