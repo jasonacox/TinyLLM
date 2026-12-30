@@ -194,8 +194,17 @@ async def init_llm():
         else:
             log("Sleeping 5 seconds...")
             await asyncio.sleep(5)
-    if KEEP_ALIVE:
-        await asyncio.to_thread(warm_model, MYMODEL)                           # off the event loop
+
+async def remove_images(sid, sio):
+    """Call when ask() gives up. If the request had an image, keep only its text and tell the user,
+    so the next message is sent without the image."""
+    image_turns = [turn for turn in client[sid]["context"] if isinstance(turn.get("content"), list)]
+    if not image_turns and not client[sid]["image_data"]:
+        return
+    for turn in image_turns:
+        turn["content"] = ' '.join([x.get("text", "") for x in turn["content"]])
+    client[sid]["image_data"] = ""
+    await sio.emit('update', {'update': '[The request failed, so the image was removed from this chat]', 'voice': 'user'}, room=sid)
 
 # Function - Send user prompt to LLM for streaming response
 async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None) -> Any:
@@ -262,7 +271,11 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 drop_pending_prompt()
                 await sio.emit('update', {'update': '[Model Unavailable... Retrying]', 'voice': 'user'}, room=sid)
                 log("Model does not exist - retrying")
-                await test_model()
+                try:
+                    await test_model()
+                except LLMError:
+                    await remove_images(sid, sio)
+                    raise
                 client[sid]["model"] = MYMODEL
                 await sio.emit('update', {'update': f"TinyLLM Chatbot {VERSION} - {client[sid]['model']} ",
                                       'voice': 'footer', 'model': client[sid]['model']}, room=sid)
@@ -311,7 +324,11 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                 log(f"Retrying in {retry_delay} seconds...")
                 await asyncio.sleep(retry_delay)
             else:
+                await remove_images(sid, sio)
                 raise LLMError(f"Failed after {max_retries} attempts: {error_msg}") from e
+
+    if not response:
+        await remove_images(sid, sio)
 
     if not client[sid]["remember"]:
         client[sid]["remember"] = True
