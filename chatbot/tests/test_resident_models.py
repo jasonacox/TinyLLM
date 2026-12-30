@@ -128,20 +128,6 @@ def test_warm_model_background_returns_immediately_and_does_not_block_loop(monke
     monkeypatch.setattr(llm, "KEEP_ALIVE", None); assert llm.warm_model_background("x") is None
 
 
-def test_init_llm_warms_off_the_event_loop(monkeypatch):
-    import asyncio
-    s = FakeOllama(slow=1.5)
-    monkeypatch.setattr(llm, "API_BASE", s.url + "/v1"); monkeypatch.setattr(llm, "OLLAMA_API", None)
-    monkeypatch.setattr(llm, "KEEP_ALIVE", "-1")
-    async def ok(): return True
-    monkeypatch.setattr(llm, "test_model", ok)
-    try:
-        _, ticks, secs = asyncio.run(_ticks_during(llm.init_llm()))
-    finally:
-        s.close()
-    assert secs >= 1.4 and ticks >= 30, f"init_llm blocked the loop: {ticks} ticks in {secs:.1f}s"
-
-
 # ── integration / functional (HTTP + socket.io handlers) ────────────────────
 # app.api.routes hard-imports the RAG/document/image stack; skip (not fail) on a minimal chatbot install.
 def _routes():
@@ -149,6 +135,30 @@ def _routes():
         pytest.importorskip(dep)
     from app.api import routes
     return routes
+
+
+@pytest.mark.parametrize("keep_alive, expected", [("-1", [-1]), (None, [])])
+def test_startup_pins_the_model_without_waiting_for_the_load(monkeypatch, keep_alive, expected):
+    import asyncio
+    routes = _routes()
+    s = FakeOllama(slow=1.0)
+    monkeypatch.setattr(llm, "API_BASE", s.url + "/v1"); monkeypatch.setattr(llm, "OLLAMA_API", None)
+    monkeypatch.setattr(llm, "KEEP_ALIVE", keep_alive); monkeypatch.setattr(llm, "MYMODEL", "llama3.2:3b")
+    monkeypatch.setattr(routes.rag_documents, "close", lambda: None)
+    async def go():
+        t0 = time.time()
+        async with routes.app.router.lifespan_context(routes.app):              # what uvicorn runs at startup
+            started = time.time() - t0
+            await asyncio.gather(*list(llm._WARM_TASKS))
+        return started
+    try:
+        started = asyncio.run(go())
+    finally:
+        s.close()
+    pins = [c[2] for c in s.calls if c[:2] == ("POST", "/api/generate")]
+    assert [p["keep_alive"] for p in pins] == expected
+    assert all(p["model"] == "llama3.2:3b" for p in pins)
+    assert started < 0.9, f"startup waited {started:.1f}s for the model to load"
 
 
 def test_models_detail_route_and_model_list_command(ollama, monkeypatch):

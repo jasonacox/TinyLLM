@@ -383,7 +383,11 @@
                 if (response.ok) {
                     return response.text();  // Fetch the HTML response as text
                 } else {
-                    throw new Error('Failed to upload the file.');
+                    // Show why the server refused it
+                    return response.json().catch(() => ({})).then(data => {
+                        showMessage(typeof data.detail === 'string' ? data.detail : 'Failed to upload the file.');
+                        throw new Error('Failed to upload the file.');
+                    });
                 }
             }).then(html => {
                 // Replace the current document's HTML with the new HTML
