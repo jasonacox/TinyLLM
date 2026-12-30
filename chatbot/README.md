@@ -2,7 +2,7 @@
 
 Chatbot: ![Chatbot](https://img.shields.io/docker/pulls/jasonacox/chatbot) DocMan: ![DocMan](https://img.shields.io/docker/pulls/jasonacox/docman)
 
-The TinyLLM Chatbot is a web based python flask app that allows you to chat with a LLM using the OpenAI API.
+The TinyLLM Chatbot is a web based Python FastAPI app that allows you to chat with a LLM using the OpenAI API.
 
 The intent of this project is to build and interact with a locally hosted LLM using consumer grade hardware. With the Chatbot, we explore stitching context through conversational threads, rendering responses via realtime token streaming from LLM, and using external data to provide context for the LLM response (Retrieval Augmented Generation). With the Document Manager, we explore uploading documents to a Vector Database to use in retrieval augmented generation, allowing our Chatbot to produce answers grounded in knowledge that we provide.
 
@@ -30,6 +30,9 @@ This will start:
 - **LiteLLM Dashboard** at http://localhost:4000/ui
 - **PostgreSQL** database for usage tracking
 - **SearXNG** search engine at http://localhost:8080
+- **pgAdmin** database interface at http://localhost:5050
+
+> **Warning:** These services can be reached from your network, and `compose.yaml` and `config.yaml` contain public example passwords and keys (`3-laws-safe`). Change them before the first start, and change the PostgreSQL password and LiteLLM key everywhere they appear in both files.
 
 ### Alternative: Docker Only
 
@@ -42,7 +45,8 @@ mkdir -p .tinyllm
 # Run with your local LLM endpoint
 docker run -d \
     -p 5000:5000 \
-    -e OPENAI_API_BASE="http://localhost:8000/v1" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE="http://host.docker.internal:8000/v1" \
     -e OPENAI_API_KEY="your-api-key" \
     -v $PWD/.tinyllm:/app/.tinyllm \
     --name chatbot \
@@ -50,6 +54,8 @@ docker run -d \
 ```
 
 Visit http://localhost:5000 to start chatting!
+
+> **Note:** Inside a container, `localhost` is the container itself. Use `host.docker.internal` for anything that runs on your computer, such as the LLM, Weaviate, SearXNG or SwarmUI. On Linux, that server must also accept connections from Docker, not only from `localhost` (e.g. `--host 0.0.0.0` for llama-cpp-python or `OLLAMA_HOST=0.0.0.0` for Ollama). This can also open it to your network, so check your firewall.
 
 ## Chatbot
 
@@ -138,15 +144,13 @@ The containers will download and launch. The database will be set up in the `./d
 ### Method 2: Docker
 
 ```bash
-# Create placeholder prompts.json
-touch prompts.json
-
 # Run Chatbot - see run.sh for additional settings
 docker run \
     -d \
     -p 5000:5000 \
     -e PORT=5000 \
-    -e OPENAI_API_BASE="http://localhost:8000/v1" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE="http://host.docker.internal:8000/v1" \
     -e INTENT_ROUTER=false \
     -e TZ="America/Los_Angeles" \
     -v $PWD/.tinyllm:/app/.tinyllm \
@@ -167,7 +171,7 @@ model_list:
   - model_name: local-pixtral
     litellm_params:
       model: openai/mistralai/Pixtral-12B-2409
-      api_base: http://localhost:8000/v1
+      api_base: http://host.docker.internal:8000/v1
       api_key: myAPIkey
 
   - model_name: bedrock-titan
@@ -189,6 +193,7 @@ Now,run the LiteLLM container. Edit this script to include your AWS and/or OpenA
 # Run LiteLLM Proxy - see
 docker run \
     -d \
+    --add-host=host.docker.internal:host-gateway \
     -v $(pwd)/config.yaml:/app/config.yaml \
     -e CUSTOM_AWS_ACCESS_KEY_ID=your_AWS_key_here \
     -e CUSTOM_AWS_SECRET_ACCESS_KEY=your_AWS_secret_here \
@@ -209,7 +214,8 @@ docker run \
     -d \
     -p 5000:5000 \
     -e PORT=5000 \
-    -e LITELLM_PROXY="http://localhost:4000/v1" \
+    --add-host=host.docker.internal:host-gateway \
+    -e LITELLM_PROXY="http://host.docker.internal:4000/v1" \
     -e LITELLM_KEY="sk-mykey" \
     -e LLM_MODEL="local-pixtral" \
     -e TZ="America/Los_Angeles" \
@@ -246,21 +252,44 @@ Some RAG (Retrieval Augmented Generation) features including:
 /reset                                  # Reset session
 /version                                # Display chatbot version
 /sessions                               # Display current sessions
-/news                                   # List top 10 headlines from current news
+/news [topic]                           # List top 10 headlines from current news
 /stock [company]                        # Display stock symbol and current price
 /weather [location]                     # Provide current weather conditions
 /rag on [library] [opt:number]          # Route all prompts through RAG using specified library
 /rag off                                #   Disable
+/rag [library] [opt:number] [prompt]    # Answer one prompt using the specified library
+/rag list                               # List available libraries
 /think on                               # Perform Chain of Thought thinking on relevant prompts
 /think off                              #   Disable
+/think always                           #   Use it on every prompt
 /think filter [on|off]                  # Have chatbot filter out <think></think> content
 /model [LLM_name]                       # Display or select LLM model to use (dialogue popup)
 /search [opt:number] [prompt]           # Search the web to help answer the prompt
 /intent [on|off]                        # Activate intent router to automatically run above functions
 /image [prompt]                         # Generate an image based on the prompt
+/image edit [prompt]                    # Edit the image you uploaded (SwarmUI)
+/repeat [on|off]                        # Stop replies that repeat themselves (on by default)
 ```
 
 See the [rag](../rag/) for more details about RAG.
+
+### Web API
+
+| Endpoint                 | Description |
+|--------------------------|-------------|
+| `GET /version`           | Chatbot version and model |
+| `GET /models`            | Models the LLM server offers |
+| `GET /models/detail`     | The same list, showing which models are loaded (Ollama) |
+| `GET /stats?format=json` | Settings, uptime and usage counts. Without `format=json`, a web page |
+| `POST /alert`            | Show a message to everyone who is connected. Needs `TOKEN` |
+
+```bash
+curl -X POST http://localhost:5000/alert \
+    -H "Content-Type: application/json" \
+    -d '{"token": "your-token", "message": "Restarting in 5 minutes"}'
+```
+
+The default `TOKEN` is public, so set your own. The other endpoints have no login.
 
 ### Image Generation
 
@@ -366,9 +395,8 @@ Below are the main environment variables for the Document Manager (Weaviate):
 |-----------------------|-------------------|-------------|
 | `MAX_CHUNK_SIZE`      | 1024              | Maximum size of a chunk in bytes |
 | `UPLOAD_FOLDER`       | uploads           | Folder where uploaded files are stored |
-| `HOST`                | localhost         | Weaviate host |
 | `COLLECTIONS`         | all               | Comma separated list of collections allowed |
-| `PORT`                | 8000              | Port for the web server |
+| `PORT`                | 5001              | Port for the web server |
 | `COLLECTIONS_ADMIN`   | true              | Allow users to create and delete collections |
 | `URL_BLOCK_PRIVATE`   | true              | Refuse to import URLs on private or local addresses. Set `false` to import from your own network, or if only your proxy can resolve names |
 | `USERNAME`            |                   | Set to require a login. Without it, anyone who can reach the port has full access |
@@ -401,8 +429,9 @@ docker run \
     -d \
     -p 5001:5001 \
     -e PORT="5001" \
-    -e WEAVIATE_HOST="localhost" \
-    -e WEAVIATE_GRPC_HOST="localhost" \
+    --add-host=host.docker.internal:host-gateway \
+    -e WEAVIATE_HOST="host.docker.internal" \
+    -e WEAVIATE_GRPC_HOST="host.docker.internal" \
     -e WEAVIATE_PORT="8080" \
     -e WEAVIATE_GRPC_PORT="50051" \
     -e MAX_CHUNK_SIZE="1024" \

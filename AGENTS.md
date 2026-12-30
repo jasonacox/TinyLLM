@@ -2,9 +2,26 @@
 
 Guidelines for AI agents and contributors working on TinyLLM. Start with [README.md](README.md) and, for the chatbot, [chatbot/README.md](chatbot/README.md).
 
+## Principles
+
+- **Users first**: a fix or feature should make TinyLLM better for the people running it. Explain errors in words they can act on, and keep existing setups working.
+- **Simple**: choose the smallest solution that solves the problem, without unrelated changes or a new dependency you could do without.
+- **Reliable**: one user or one slow service must never block or change another user's chat. In the chatbot, run blocking calls with `asyncio.to_thread` and guard anything threads share.
+- **Finished**: include tests, and update the README when settings, commands or behavior change.
+
+## Tests
+
+```bash
+pip install pytest httpx -r chatbot/requirements.txt -r router/requirements.txt
+pytest chatbot/tests -q
+pytest router/tests -q
+```
+
+A bug fix needs a test that fails without it. Tests use stand-in servers, never a real model or paid service.
+
 ## Critical Review Before Merge
 
-Every PR needs at least one critical review by Sam (`@jasonacox-sam`), or by Copilot when it's available, before it merges. That includes release, docs and test-only PRs. A maintainer makes sure it happens and still makes the merge decision; contributors don't need to do anything.
+Every PR needs at least one critical review by Sam (`@jasonacox-sam`) before it merges. That includes release, docs and test-only PRs. A maintainer makes sure it happens and still makes the merge decision; contributors don't need to do anything.
 
 - **Critical**: the review works through the prompt below. A plain approval or an automatic summary doesn't count.
 - **Independent**: use a fresh agent that gets only the PR and a clean checkout, not the author's conversation, notes or conclusions. If Sam wrote the PR, the maintainer does the review this way instead.
