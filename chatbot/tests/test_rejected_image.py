@@ -194,3 +194,31 @@ def test_image_is_dropped_when_no_other_model_works(chat, monkeypatch):
 def test_failure_without_an_image_does_not_mention_one(chat):
     _, (first,) = chat(400, "server is on fire", ["hello"], image=False, down=True)
     assert "image" not in _said(first, "user")
+
+
+def test_at_most_zero_retry_carries_the_text_and_no_image(monkeypatch):
+    """A server that accepts no images: the retry drops the new image and carries
+    the question as plain text, so the user still gets an answer (no retry loop
+    re-sending the image until the question is lost)."""
+    server, sid, said = FakeLLM(400, "At most 0 image(s) may be provided in one request."), "at-most-zero-sid", []
+
+    class Sio:
+        async def emit(self, _event, data, **_kwargs):
+            said.append(data)
+
+    monkeypatch.setattr(llm, "llm_stream", openai.OpenAI(api_key="x", base_url=server.url, max_retries=0, timeout=10))
+    monkeypatch.setitem(llm.client, sid, {
+        "context": [{"role": "system", "content": "sys"}],
+        "image_data": "SU1BR0U=", "model": "m", "remember": True})
+
+    try:
+        response = asyncio.run(llm.ask("what is this?", sid, Sio()))
+        assert response, "the question was never answered"
+        assert "".join(e.choices[0].delta.content for e in response) == "answer"
+    finally:
+        server.close()
+    assert _has_image(server.requests[0]), "the first attempt should have carried the image"
+    plain = [r for r in server.requests if r[-1]["content"] == "what is this?"]
+    assert len(plain) == 1, "the retry did not send the question as plain text"
+    assert not _has_image(plain[0]), "the retry still carried the image"
+    assert REMOVED in _said(said, "user")

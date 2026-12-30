@@ -297,6 +297,8 @@ async def ask(prompt: str, sid: Optional[str] = None, sio: Optional[Any] = None)
                         debug("Too many images - Found last image in context, removing...")
                         turn["content"] = ' '.join([x.get("text", "") for x in turn["content"]])
                         break
+                else:
+                    await remove_images(sid, sio)    # no older image left to drop: send the text only
                 continue
             elif "Internal Server Error" in error_msg:
                 debug("Internal Server Error - Checking for images in context...")
