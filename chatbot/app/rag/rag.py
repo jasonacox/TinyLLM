@@ -12,6 +12,7 @@ github.com/jasonacox/TinyLLM
 # pylint: disable=redefined-outer-name
 
 # Imports
+import asyncio
 import io
 
 import aiohttp
@@ -35,7 +36,7 @@ async def get_weather(location):
     location = location.replace(" ", "+")
     url = "https://wttr.in/%s?format=j2" % location
     debug(f"Fetching weather for {location} from {url}")
-    response = requests.get(url, timeout=10)
+    response = await asyncio.to_thread(requests.get, url, timeout=10)
     if response.status_code == 200:
         return response.text
     else:
@@ -59,7 +60,7 @@ async def get_stock(company, model=MYMODEL):
     # Now get the stock price
     url = "https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=%s&apikey=%s" % (symbol.upper(), ALPHA_KEY)
     debug(f"Fetching stock price for {company} from {url}")
-    r = requests.get(url, timeout=10)
+    r = await asyncio.to_thread(requests.get, url, timeout=10)
     if r.status_code == 200:
         try:
             price = r.json()["Global Quote"]["05. price"]

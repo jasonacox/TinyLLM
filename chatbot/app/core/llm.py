@@ -101,7 +101,7 @@ async def test_model() -> bool:
 # Fetch list of LLM models
 def get_models():
     try:
-        llm = openai.OpenAI(api_key=API_KEY, base_url=API_BASE)
+        llm = openai.OpenAI(api_key=API_KEY, base_url=API_BASE, timeout=30)
         models = llm.models.list()
         model_list = [model.id for model in models.data]
         llm.close()

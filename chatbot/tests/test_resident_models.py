@@ -185,7 +185,7 @@ def test_model_switch_and_detail_route_do_not_block_event_loop(monkeypatch):
     emitted = []
     async def emit(*a, **k): emitted.append(a)
     monkeypatch.setattr(routes.sio, "emit", emit)
-    monkeypatch.setitem(routes.client, "sid1", {"model": "llama3:8b", "context": []})
+    monkeypatch.setitem(routes.client, "sid1", {"model": "llama3:8b", "context": [], "model_lock": asyncio.Lock()})
     async def go():
         t0 = time.time(); await routes.change_model("sid1", "llama3.2:3b"); switch = time.time() - t0
         t0 = time.time(); await routes.handle_model_command("sid1", "/model llama3:8b"); cmd = time.time() - t0
