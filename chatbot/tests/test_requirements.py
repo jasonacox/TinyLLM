@@ -19,6 +19,7 @@ IMPORT_TO_DIST = {
     "pptx": "python-pptx",
     "weaviate": "weaviate-client",
     "multipart": "python-multipart",
+    "urllib3": "requests",          # urllib3 is installed as a dependency of requests
 }
 
 
@@ -62,7 +63,12 @@ def _dockerfile_packages():
         for token in after.split():
             if token.startswith("-"):
                 continue
-            pkgs.add(re.sub(r"[-_]", "-", token.lower()))
+            # Strip surrounding quotes and any version pin: the Dockerfile
+            # installs e.g. "weaviate-client>=4.24.1,<4.25" as one token.
+            token = token.strip("'\"")
+            name = re.split(r"[<>=!~\[; ]", token, maxsplit=1)[0]
+            if name:
+                pkgs.add(re.sub(r"[-_]", "-", name.lower()))
     return pkgs
 
 
@@ -112,16 +118,31 @@ def test_requirements_match_dockerfile():
 
 
 def test_build_sh_extracts_version():
-    """build.sh must correctly parse VERSION from app/core/config.py.
-    Catches a broken grep/awk/sed chain that would yield '' or the wrong string."""
-    config_text = (CHATBOT / "app" / "core" / "config.py").read_text()
-    # Replicate: grep "VERSION =" → awk '{print $NF}' → sed 's/v//' → sed 's/"//g'
-    version_line = next(
-        (ln for ln in config_text.splitlines() if "VERSION =" in ln), None
-    )
-    assert version_line is not None, "build.sh grep 'VERSION =' would find nothing in config.py"
-    raw_last_field = version_line.split()[-1]
-    extracted = raw_last_field.strip('"').lstrip("v")
-    assert re.match(r"^\d+\.\d+", extracted), (
-        f"build.sh would extract '{extracted}', which is not a valid version number"
-    )
+    """Run build.sh's own version-extraction lines and compare with config.VERSION.
+    Executes the script's real lines, so editing build.sh (e.g. $NF -> $1)
+    fails here instead of a copied-into-Python replica silently passing."""
+    import ast
+    import subprocess
+
+    script = (CHATBOT / "build.sh").read_text()
+    lines = [ln.strip() for ln in script.splitlines()]
+    try:
+        string_line = next(ln for ln in lines if ln.startswith("string=`"))
+        version_line = next(ln for ln in lines if ln.startswith("version=$(echo"))
+    except StopIteration:
+        raise AssertionError("build.sh version-extraction lines not found in expected form")
+
+    # Run the script's own lines, from the chatbot/ directory, exactly as written.
+    out = subprocess.run(
+        ["bash", "-c", string_line + "\n" + version_line + '\necho "$version"'],
+        cwd=CHATBOT, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+    module = ast.parse((CHATBOT / "app" / "core" / "config.py").read_text())
+    expected = next(
+        ast.literal_eval(node.value)
+        for node in ast.walk(module)
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "VERSION" for t in node.targets)
+    ).lstrip("v")
+    assert out == expected, f"build.sh extracts {out!r}, config.VERSION is {expected!r}"

@@ -219,7 +219,8 @@ You can also test the chatbot server without docker using the following.
 # Install required packages
 pip install -r chatbot/requirements.txt
 
-# Run the chatbot web server
+# Run the chatbot web server (from the chatbot folder)
+cd chatbot
 uvicorn app.main:app --port 5000
 ```
 
