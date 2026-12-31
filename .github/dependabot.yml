@@ -1,0 +1,24 @@
+# Dependabot - weekly, one grouped pull request per ecosystem
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/chatbot", "/chatbot/tests"]
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /chatbot
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
