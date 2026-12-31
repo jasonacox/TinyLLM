@@ -59,6 +59,30 @@ def test_rate_limit_message_http_date_minutes():
     assert msg.startswith("[LLM rate limit reached") and "minutes" in msg
 
 
+def test_rate_limit_message_http_date_in_the_past():
+    err = _http_date_rate_limit(-3600)
+    assert llm.rate_limit_message(err) == "[LLM rate limit reached - please wait a moment and try again]"
+
+
+def test_rate_limit_message_retry_after_zero():
+    err = _rate_limit("slow down", retry_after=0)
+    assert llm.rate_limit_message(err) == "[LLM rate limit reached - please wait a moment and try again]"
+
+
+def _quota_rate_limit():
+    req = httpx.Request("POST", "http://llm/v1/chat/completions")
+    body = {"error": {"message": "You exceeded your current quota, please check your plan and billing details.",
+                      "type": "insufficient_quota", "code": "insufficient_quota"}}
+    return openai.RateLimitError("Error code: 429 - You exceeded your current quota",
+                                 response=httpx.Response(429, request=req), body=body)
+
+
+def test_rate_limit_message_insufficient_quota():
+    msg = llm.rate_limit_message(_quota_rate_limit())
+    assert msg == "[LLM quota used up - You exceeded your current quota, please check your plan and billing details.]"
+    assert "wait a moment" not in msg
+
+
 def _routes():
     for dep in ("pandas", "pypandoc", "pypdf", "weaviate", "bs4", "aiohttp", "PIL", "pillow_heif", "slowapi", "socketio"):
         pytest.importorskip(dep)
