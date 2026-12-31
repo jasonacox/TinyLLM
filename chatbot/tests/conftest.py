@@ -8,15 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-
-@pytest.fixture(autouse=True)
-def _isolate_env(tmp_path, monkeypatch):
-    prompt_file = tmp_path / "prompts.json"
-    prompt_file.write_text("[]")
-    monkeypatch.setenv("PROMPT_FILE", str(prompt_file))
-    monkeypatch.delenv("SEARXNG", raising=False)
-    monkeypatch.delenv("WEAVIATE_HOST", raising=False)
-    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:19999/v1")
+# Set before any test imports the app, which reads its settings once at import.
+# The app would otherwise see the machine's real settings (WEAVIATE_HOST, SEARXNG, ...).
+os.environ["OPENAI_API_BASE"] = "http://127.0.0.1:1/v1"
+os.environ["SEARXNG"] = "http://127.0.0.1:1"
+os.environ["PROMPT_FILE"] = os.path.join(tempfile.mkdtemp(), "prompts.json")
+os.environ.pop("WEAVIATE_HOST", None)
 
 
 class FakeOllama:

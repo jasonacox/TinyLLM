@@ -1,16 +1,16 @@
-# Chatbot tests - runs the chatbot test-suite and a pylint report
+# Tests - runs the chatbot and router test-suites and a pylint report
 #
-# Runs on pull requests and pushes to main that touch chatbot/ or .github/.
+# Runs on pull requests and pushes to main that touch chatbot/, router/ or .github/.
 # Read-only: no secrets, no write permissions, nothing is published.
 
-name: chatbot-tests
+name: tests
 
 on:
   pull_request:
-    paths: ["chatbot/**", ".github/**"]
+    paths: ["chatbot/**", "router/**", ".github/**"]
   push:
     branches: [main]
-    paths: ["chatbot/**", ".github/**"]
+    paths: ["chatbot/**", "router/**", ".github/**"]
 
 permissions:
   contents: read
@@ -35,10 +35,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: chatbot/tests/requirements-test.txt
+          cache-dependency-path: |
+            chatbot/tests/requirements-test.txt
+            router/requirements.txt
       - name: Install test dependencies
-        run: pip install -r chatbot/tests/requirements-test.txt
+        run: |
+          pip install -r chatbot/tests/requirements-test.txt
+          pip install -r router/requirements.txt
       - name: Tests
-        run: pytest chatbot/tests -q
+        run: |
+          pytest chatbot/tests -q
+          pytest router/tests -q
       - name: Pylint (report only - the tree is not clean yet)
         run: pylint --rcfile=chatbot/.pylintrc --exit-zero chatbot/app
