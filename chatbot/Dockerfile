@@ -6,7 +6,7 @@
 #   https://github.com/jasonacox/TinyLLM
 
 # Use a base image
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Setting build related env vars
 ENV PORT=5000
