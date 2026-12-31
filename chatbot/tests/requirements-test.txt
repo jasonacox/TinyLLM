@@ -1,0 +1,6 @@
+-r ../requirements.txt
+pytest
+httpx
+pyyaml
+pylint
+mini-racer

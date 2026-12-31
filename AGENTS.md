@@ -2,18 +2,30 @@
 
 Guidelines for AI agents and contributors working on TinyLLM. Start with [README.md](README.md) and, for the chatbot, [chatbot/README.md](chatbot/README.md).
 
-## Design Principle: Users and Developers First
+## Design Principles: Users and Developers First
 
 TinyLLM should be easy and intuitive, both for someone running their first local model and for a developer building on it. If a change makes it harder or more confusing to use, it has failed, however good the code is.
 
 - **Good defaults**: the common case needs no extra options or steps. Add an option only when there is no good default.
 - **Clear errors**: say what went wrong in plain words and, where possible, what to do next, such as which server or setting to check. Never leave a user waiting with no message.
-- **No surprises**: settings, commands and pages match the ones already there.
-- **Try it as a user**: before opening a PR, follow the instructions and use the change the way a user would. If the output changes, show it before and after in the PR.
+- **No surprises**: settings, commands and pages match the ones already there, and existing setups keep working.
+- **Simple**: choose the smallest solution that solves the problem, without unrelated changes or a new dependency you could do without.
+- **Reliable**: one user or one slow service must never block or change another user's chat. In the chatbot, run blocking calls with `asyncio.to_thread` and guard anything threads share.
+- **Finished**: include tests, and update the README when settings, commands or behavior change. Before opening a PR, follow the instructions and use the change the way a user would. If the output changes, show it before and after in the PR.
+
+## Tests
+
+```bash
+pip install pytest httpx -r chatbot/requirements.txt -r router/requirements.txt
+pytest chatbot/tests -q
+pytest router/tests -q
+```
+
+A bug fix needs a test that fails without it. Tests use stand-in servers, never a real model or paid service.
 
 ## Critical Review Before Merge
 
-Every PR needs at least one critical review by Sam (`@jasonacox-sam`), or by Copilot when it's available, before it merges. That includes release, docs and test-only PRs. A maintainer makes sure it happens and still makes the merge decision; contributors don't need to do anything.
+Every PR needs at least one critical review by Sam (`@jasonacox-sam`) before it merges. That includes release, docs and test-only PRs. A maintainer makes sure it happens and still makes the merge decision; contributors don't need to do anything.
 
 - **Critical**: the review works through the prompt below. A plain approval or an automatic summary doesn't count.
 - **Independent**: use a fresh agent that gets only the PR and a clean checkout, not the author's conversation, notes or conclusions. If Sam wrote the PR, the maintainer does the review this way instead.

@@ -1,0 +1,50 @@
+# Tests - runs the chatbot and router test-suites and a pylint report
+#
+# Runs on pull requests and pushes to main that touch chatbot/, router/ or .github/.
+# Read-only: no secrets, no write permissions, nothing is published.
+
+name: tests
+
+on:
+  pull_request:
+    paths: ["chatbot/**", "router/**", ".github/**"]
+  push:
+    branches: [main]
+    paths: ["chatbot/**", "router/**", ".github/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatbot-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.14"]   # 3.10 = Dockerfile-docman, 3.12 = Dockerfile, 3.14 = newest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            chatbot/tests/requirements-test.txt
+            router/requirements.txt
+      - name: Install test dependencies
+        run: |
+          pip install -r chatbot/tests/requirements-test.txt
+          pip install -r router/requirements.txt
+      - name: Tests
+        run: |
+          pytest chatbot/tests -q
+          pytest router/tests -q
+      - name: Pylint (report only - the tree is not clean yet)
+        run: pylint --rcfile=chatbot/.pylintrc --exit-zero chatbot/app

@@ -58,9 +58,11 @@ services:
       - OPENAI_API_KEY=YourOpenAIAPIKey
       - LITELLM_MASTER_KEY=sk-3-laws-safe
       - MASTER_KEY=sk-3-laws-safe
-      - LOCAL_LLM_URL=http://localhost:8000/v1
+      - LOCAL_LLM_URL=http://host.docker.internal:8000/v1
       - LOCAL_LLM_KEY=sk-3-laws-safe
       - DATABASE_URL=postgresql://litellm:3-laws-safe@container-pg:5432/litellm
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./config.yaml:/app/config.yaml
     command: --config /app/config.yaml

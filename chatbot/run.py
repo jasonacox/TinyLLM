@@ -57,7 +57,6 @@ Running a llama-cpp-python server:
 
 Web APIs:
     * GET / - Chatbot HTML main page
-    * GET /upload - Chatbot Document Upload page
     * GET /version - Get version
     * POST /alert - Send alert to all clients
 

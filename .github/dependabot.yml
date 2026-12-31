@@ -1,0 +1,15 @@
+# Dependabot - weekly, one grouped pull request for the GitHub Actions
+#
+# Python packages and the Docker base images are left out on purpose. requirements.txt only sets
+# minimum versions, and the images install the newest allowed ones on every build. Weekly bumps would
+# raise those minimums for no gain, and lift the weaviate-client limit that keeps older servers working.
+# Security alerts don't depend on this file.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

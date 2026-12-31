@@ -1,9 +1,19 @@
-"""Fake Ollama server for chatbot tests: /api/ps, /api/generate, /v1/models.
-Runs in a thread on loopback; nothing touches a real model."""
+"""Fake Ollama server and shared fixtures for chatbot tests."""
+import os
+import tempfile
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+# Set before any test imports the app, which reads its settings once at import.
+# The app would otherwise see the machine's real settings (WEAVIATE_HOST, SEARXNG, ...).
+os.environ["OPENAI_API_BASE"] = "http://127.0.0.1:1/v1"
+os.environ["SEARXNG"] = "http://127.0.0.1:1"
+os.environ["PROMPT_FILE"] = os.path.join(tempfile.mkdtemp(), "prompts.json")
+os.environ.pop("WEAVIATE_HOST", None)
 
 
 class FakeOllama:
