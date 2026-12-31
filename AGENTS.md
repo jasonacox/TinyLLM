@@ -2,12 +2,16 @@
 
 Guidelines for AI agents and contributors working on TinyLLM. Start with [README.md](README.md) and, for the chatbot, [chatbot/README.md](chatbot/README.md).
 
-## Principles
+## Design Principles: Users and Developers First
 
-- **Users first**: a fix or feature should make TinyLLM better for the people running it. Explain errors in words they can act on, and keep existing setups working.
+TinyLLM should be easy and intuitive, both for someone running their first local model and for a developer building on it. If a change makes it harder or more confusing to use, it has failed, however good the code is.
+
+- **Good defaults**: the common case needs no extra options or steps. Add an option only when there is no good default.
+- **Clear errors**: say what went wrong in plain words and, where possible, what to do next, such as which server or setting to check. Never leave a user waiting with no message.
+- **No surprises**: settings, commands and pages match the ones already there, and existing setups keep working.
 - **Simple**: choose the smallest solution that solves the problem, without unrelated changes or a new dependency you could do without.
 - **Reliable**: one user or one slow service must never block or change another user's chat. In the chatbot, run blocking calls with `asyncio.to_thread` and guard anything threads share.
-- **Finished**: include tests, and update the README when settings, commands or behavior change.
+- **Finished**: include tests, and update the README when settings, commands or behavior change. Before opening a PR, follow the instructions and use the change the way a user would. If the output changes, show it before and after in the PR.
 
 ## Tests
 
@@ -41,5 +45,6 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 > 6. **Privacy**: can a key, token or a user's private text reach a log, another user or the repo?
 > 7. **Tests**: break the new code on purpose. Does a test fail? Could any test fail just because the machine is slow?
 > 8. **Scope**: what could be removed without losing the feature or fix?
+> 9. **Ease of use**: use the change as a new user or developer would. Is anything confusing, surprising or harder than before? Does each error say what to do next?
 >
 > Report only findings you reproduced, each with file, line, severity and a fix. List anything you could not test, such as a GPU or a paid API. End with **Approve** or **Request changes**.
