@@ -117,6 +117,14 @@ def test_requirements_match_dockerfile():
     assert not missing, f"In requirements.txt but missing from Dockerfile: {missing}"
 
 
+def test_weaviate_client_keeps_older_servers_working():
+    """weaviate-client 4.25 refuses Weaviate servers older than 1.32, so their users lose document search.
+    Raise this limit only as a decision to drop those servers, and say so in the release notes."""
+    for name in ("requirements.txt", "Dockerfile", "Dockerfile-docman"):
+        specs = re.findall(r"weaviate-client([<>=!~\d.,]*)", re.sub(r"#.*", "", (CHATBOT / name).read_text()))
+        assert specs and all(s.endswith(",<4.25") for s in specs), f"{name}: weaviate-client{specs}"
+
+
 def test_build_sh_extracts_version():
     """Run build.sh's own version-extraction lines and compare with config.VERSION.
     Executes the script's real lines, so editing build.sh (e.g. $NF -> $1)

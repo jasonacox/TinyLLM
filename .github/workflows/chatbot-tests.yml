@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.14"]   # 3.12 = chatbot/Dockerfile base image, 3.14 = newest
+        python-version: ["3.10", "3.12", "3.14"]   # 3.10 = Dockerfile-docman, 3.12 = Dockerfile, 3.14 = newest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
